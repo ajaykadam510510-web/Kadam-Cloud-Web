@@ -11,6 +11,7 @@ import {
   ViewMode,
 } from '../types/cloud';
 import { detectFileCategory } from './format';
+import { validateAvatarObjectPath } from './avatarPath';
 
 export interface CloudWorkspaceData {
   folders: CloudFolder[];
@@ -674,6 +675,98 @@ class CloudClient {
     await sb.auth.signOut();
   }
 
+  private async cleanupAvatarObject(
+    userId: string,
+    targetPath: string
+  ): Promise<{ removed: boolean; error?: string }> {
+    const cfg = await this.init();
+    const sb = this.getSupabase();
+
+    const validation = validateAvatarObjectPath(userId, targetPath);
+    if (!validation.valid) {
+      return { removed: false, error: validation.reason };
+    }
+    const validPath = validation.path;
+
+    const { data: currentCheck, error: profErr } = await sb
+      .from('profiles')
+      .select('avatar_path')
+      .eq('id', userId)
+      .maybeSingle();
+    if (profErr) {
+      return { removed: false, error: profErr.message };
+    }
+
+    const currentClean = currentCheck?.avatar_path
+      ? currentCheck.avatar_path
+          .trim()
+          .replace(/^\/+/, '')
+          .replace(new RegExp(`^${cfg.storageBucket}/`), '')
+      : null;
+    if (currentClean === validPath) {
+      return { removed: false, error: 'Cannot remove the currently active avatar.' };
+    }
+
+    const { data: matchedFiles, error: filesErr } = await sb
+      .from('files')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('storage_path', validPath)
+      .limit(1);
+    if (filesErr) {
+      return { removed: false, error: filesErr.message };
+    }
+    if (Array.isArray(matchedFiles) && matchedFiles.length > 0) {
+      return { removed: false, error: 'Cannot delete a cloud drive file via avatar cleanup.' };
+    }
+
+    const { data: removedData, error: rmErr } = await sb.storage
+      .from(cfg.storageBucket)
+      .remove([validPath]);
+    if (!rmErr && Array.isArray(removedData) && removedData.length > 0) {
+      return { removed: true };
+    }
+
+    const { data: sessionRes } = await sb.auth.getSession();
+    const token = sessionRes.session?.access_token;
+    if (!token) {
+      return {
+        removed: false,
+        error: rmErr?.message || 'Unable to authenticate previous avatar cleanup.',
+      };
+    }
+
+    try {
+      const res = await fetch('/api/avatar/cleanup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ oldPath: validPath }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        removed?: boolean;
+        error?: string;
+      };
+      if (res.ok && body.removed === true) {
+        return { removed: true };
+      }
+      return {
+        removed: false,
+        error: body.error || rmErr?.message || `Previous avatar cleanup failed (${res.status}).`,
+      };
+    } catch (err) {
+      return {
+        removed: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : rmErr?.message || 'Previous avatar cleanup request failed.',
+      };
+    }
+  }
+
   async uploadAvatar(userId: string, file: File): Promise<UserProfile> {
     const cfg = await this.init();
     const sb = this.getSupabase();
@@ -700,7 +793,6 @@ class CloudClient {
     const contentType = file.type || 'image/png';
     let storagePath = `${userId}/avatars/${Date.now()}-${safeName}`;
     let fallbackSignedUrl: string | null = null;
-    let uploadedViaServer = false;
 
     const { error: uploadErr } = await sb.storage
       .from(cfg.storageBucket)
@@ -740,7 +832,6 @@ class CloudClient {
       }
       storagePath = body.storagePath;
       fallbackSignedUrl = body.signedUrl || null;
-      uploadedViaServer = true;
     }
 
     let verifiedSignedUrl: string;
@@ -751,9 +842,7 @@ class CloudClient {
         fallbackSignedUrl
       );
     } catch (verifyErr) {
-      if (!uploadedViaServer) {
-        await sb.storage.from(cfg.storageBucket).remove([storagePath]).catch(() => {});
-      }
+      await this.cleanupAvatarObject(userId, storagePath);
       throw verifyErr instanceof Error
         ? verifyErr
         : new Error('Unable to verify uploaded avatar image.');
@@ -786,16 +875,12 @@ class CloudClient {
         .select('*')
         .maybeSingle();
       if (insertErr) {
-        if (!uploadedViaServer) {
-          await sb.storage.from(cfg.storageBucket).remove([storagePath]).catch(() => {});
-        }
+        await this.cleanupAvatarObject(userId, storagePath);
         throw new Error(insertErr.message);
       }
       profileRow = insertedRow;
     } else {
-      if (!uploadedViaServer) {
-        await sb.storage.from(cfg.storageBucket).remove([storagePath]).catch(() => {});
-      }
+      await this.cleanupAvatarObject(userId, storagePath);
       throw new Error(updateErr.message);
     }
 
@@ -807,42 +892,15 @@ class CloudClient {
     );
 
     const finalProfile: UserProfile = updated.avatarUrl
-      ? updated
-      : { ...updated, avatarUrl: verifiedSignedUrl };
+      ? { ...updated, avatarCleanupWarning: null }
+      : { ...updated, avatarUrl: verifiedSignedUrl, avatarCleanupWarning: null };
 
     // Only delete the previous avatar after new upload, verification, and DB update all succeed
-    if (
-      oldAvatarPath &&
-      oldAvatarPath !== storagePath &&
-      oldAvatarPath.startsWith(`${userId}/`)
-    ) {
-      const { data: currentCheck } = await sb
-        .from('profiles')
-        .select('avatar_path')
-        .eq('id', userId)
-        .maybeSingle();
-      const currentClean = currentCheck?.avatar_path
-        ? currentCheck.avatar_path
-            .trim()
-            .replace(/^\/+/, '')
-            .replace(new RegExp(`^${cfg.storageBucket}/`), '')
-        : null;
-
-      if (currentClean && currentClean !== oldAvatarPath) {
-        const { error: rmErr } = await sb.storage.from(cfg.storageBucket).remove([oldAvatarPath]);
-        if (rmErr) {
-          const token = sessionData.session?.access_token;
-          if (token) {
-            await fetch('/api/avatar/cleanup', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify({ oldPath: oldAvatarPath }),
-            }).catch(() => {});
-          }
-        }
+    if (oldAvatarPath && oldAvatarPath !== storagePath) {
+      const cleanupRes = await this.cleanupAvatarObject(userId, oldAvatarPath);
+      if (!cleanupRes.removed) {
+        finalProfile.avatarCleanupWarning =
+          cleanupRes.error || 'Previous avatar could not be deleted.';
       }
     }
 

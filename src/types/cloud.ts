@@ -94,6 +94,7 @@ export interface UserProfile {
   fullName: string;
   avatarPath: string | null;
   avatarUrl?: string | null;
+  avatarCleanupWarning?: string | null;
   planName: string;
   storageLimitBytes: number;
   defaultView: ViewMode;

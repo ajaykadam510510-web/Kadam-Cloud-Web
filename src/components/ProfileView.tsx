@@ -59,6 +59,9 @@ export function ProfileView({
     try {
       const updated = await cloudClient.uploadAvatar(profile.id, file);
       onProfileUpdated(updated);
+      if (updated.avatarCleanupWarning) {
+        setError(`Profile image updated, but previous avatar cleanup failed: ${updated.avatarCleanupWarning}`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Avatar upload failed');
     } finally {

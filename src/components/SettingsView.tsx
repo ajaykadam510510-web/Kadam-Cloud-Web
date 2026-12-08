@@ -712,7 +712,13 @@ export function SettingsView({
     try {
       const updated = await cloudClient.uploadAvatar(profile.id, file);
       onProfileUpdated(updated);
-      showSaved('Profile image updated');
+      if (updated.avatarCleanupWarning) {
+        setErrorMsg(
+          `Profile image updated, but previous avatar cleanup failed: ${updated.avatarCleanupWarning}`
+        );
+      } else {
+        showSaved('Profile image updated');
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Avatar upload failed');
     } finally {

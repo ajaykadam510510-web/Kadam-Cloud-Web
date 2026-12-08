@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { createClient } from '@supabase/supabase-js';
 import { createServer as createViteServer } from 'vite';
+import { validateAvatarObjectPath } from './src/lib/avatarPath';
 
 dotenv.config();
 
@@ -76,11 +77,24 @@ const supabaseAdmin =
       })
     : null;
 
+function createUserScopedSupabase(accessToken: string) {
+  if (!isSupabaseConfigured || !accessToken) return null;
+  return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    global: {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+}
+
 interface AuthedRequest extends Request {
   authUser?: {
     id: string;
     email: string;
   };
+  accessToken?: string;
 }
 
 async function requireSupabaseAuth(req: AuthedRequest, res: Response, next: NextFunction) {
@@ -110,6 +124,7 @@ async function requireSupabaseAuth(req: AuthedRequest, res: Response, next: Next
       id: data.user.id,
       email: data.user.email || '',
     };
+    req.accessToken = token;
     next();
   } catch (err) {
     return res.status(401).json({
@@ -145,17 +160,18 @@ async function startServer() {
 
   // Protected avatar signed-URL resolver (falls back to admin signer if storage SELECT RLS is missing)
   app.get('/api/avatar-url', requireSupabaseAuth, async (req: AuthedRequest, res) => {
-    const rawPath = String(req.query.path || '').trim();
     const uid = req.authUser?.id;
-    if (!uid || !rawPath || rawPath.includes('..') || !rawPath.startsWith(`${uid}/`)) {
-      return res.status(400).json({ error: 'Invalid avatar path.' });
+    const validation = validateAvatarObjectPath(uid || '', req.query.path);
+    if (!uid || !validation.valid) {
+      return res.status(400).json({ error: validation.valid ? 'Invalid avatar path.' : validation.reason });
     }
-    if (!supabaseAdmin) {
+    const client = supabaseAdmin || (req.accessToken ? createUserScopedSupabase(req.accessToken) : null);
+    if (!client) {
       return res.status(503).json({ error: 'Server storage signing is unavailable.' });
     }
-    const { data, error } = await supabaseAdmin.storage
+    const { data, error } = await client.storage
       .from(STORAGE_BUCKET)
-      .createSignedUrl(rawPath, 3600);
+      .createSignedUrl(validation.path, 3600);
     if (error || !data?.signedUrl) {
       return res.status(404).json({ error: error?.message || 'Unable to sign avatar URL.' });
     }
@@ -207,26 +223,87 @@ async function startServer() {
   // Protected cleanup for replaced avatar files after DB update succeeds
   app.post('/api/avatar/cleanup', requireSupabaseAuth, async (req: AuthedRequest, res) => {
     const uid = req.authUser?.id;
-    const oldPath = String((req.body as { oldPath?: string })?.oldPath || '').trim();
-    if (!uid || !oldPath || oldPath.includes('..') || !oldPath.startsWith(`${uid}/`)) {
-      return res.status(400).json({ error: 'Invalid avatar cleanup path.' });
+    if (!uid) {
+      return res.status(401).json({ error: 'Authenticated user session is required.', removed: false });
     }
-    if (!supabaseAdmin) {
-      return res.status(503).json({ error: 'Server storage cleanup is unavailable.' });
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      oldPath?: unknown;
+      userId?: unknown;
+    };
+
+    // Never trust a userId from the request body; reject mismatched user IDs explicitly
+    if (body.userId !== undefined && body.userId !== null && String(body.userId) !== uid) {
+      return res.status(403).json({
+        error: 'Cannot clean up avatars for another user.',
+        removed: false,
+      });
     }
-    const { data: prof } = await supabaseAdmin
+
+    const validation = validateAvatarObjectPath(uid, body.oldPath);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.reason, removed: false });
+    }
+    const validPath = validation.path;
+
+    const client = supabaseAdmin || (req.accessToken ? createUserScopedSupabase(req.accessToken) : null);
+    if (!client) {
+      return res.status(503).json({ error: 'Server storage cleanup is unavailable.', removed: false });
+    }
+
+    const { data: prof, error: profErr } = await client
       .from('profiles')
       .select('avatar_path')
       .eq('id', uid)
       .maybeSingle();
-    if (prof?.avatar_path === oldPath) {
-      return res.status(409).json({ error: 'Cannot remove the currently active avatar.' });
+    if (profErr) {
+      return res.status(500).json({ error: profErr.message, removed: false });
     }
-    const { error } = await supabaseAdmin.storage.from(STORAGE_BUCKET).remove([oldPath]);
-    if (error) {
-      return res.status(500).json({ error: error.message });
+
+    const currentAvatarPath = prof?.avatar_path
+      ? prof.avatar_path
+          .trim()
+          .replace(/^\/+/, '')
+          .replace(new RegExp(`^${STORAGE_BUCKET}/`), '')
+      : null;
+    if (currentAvatarPath === validPath) {
+      return res.status(409).json({
+        error: 'Cannot remove the currently active avatar.',
+        removed: false,
+      });
     }
-    return res.json({ removed: true });
+
+    // Never delete any object tracked as a cloud file or Recycle Bin item
+    const { data: matchedFiles, error: filesErr } = await client
+      .from('files')
+      .select('id')
+      .eq('user_id', uid)
+      .eq('storage_path', validPath)
+      .limit(1);
+    if (filesErr) {
+      return res.status(500).json({ error: filesErr.message, removed: false });
+    }
+    if (Array.isArray(matchedFiles) && matchedFiles.length > 0) {
+      return res.status(403).json({
+        error: 'Cannot delete a cloud drive file via avatar cleanup.',
+        removed: false,
+      });
+    }
+
+    const { data: removedObjects, error: removeErr } = await client.storage
+      .from(STORAGE_BUCKET)
+      .remove([validPath]);
+    if (removeErr) {
+      return res.status(500).json({ error: removeErr.message, removed: false });
+    }
+    if (!Array.isArray(removedObjects) || removedObjects.length === 0) {
+      return res.status(404).json({
+        error: 'Previous avatar object was not found or could not be deleted.',
+        removed: false,
+      });
+    }
+
+    return res.json({ removed: true, path: validPath });
   });
 
   // Public Share Link Resolution via server-side Supabase Admin client
