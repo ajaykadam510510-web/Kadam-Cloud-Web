@@ -33,6 +33,13 @@ import {
 import { formatBytes, formatCategoryLabel, formatDateTime } from '../lib/format';
 import { FileTypeIcon, FolderGraphic } from './FileIcon';
 import { cloudClient } from '../lib/cloudClient';
+import {
+  buildFolderMap,
+  isDirectlyTrashedFolder,
+  isFileEffectivelyTrashed,
+  isFileTrashed,
+  isFolderTrashed,
+} from '../lib/trashUtils';
 
 interface DriveViewProps {
   title: string;
@@ -72,10 +79,10 @@ function computeFolderSize(
 ): number {
   let total = 0;
   for (const f of allFiles) {
-    if (!f.deletedAt && f.folderId === folderId) total += f.sizeBytes;
+    if (!isFileTrashed(f) && f.folderId === folderId) total += f.sizeBytes;
   }
   for (const sub of allFolders) {
-    if (!sub.deletedAt && sub.parentId === folderId) {
+    if (!isDirectlyTrashedFolder(sub) && sub.parentId === folderId) {
       total += computeFolderSize(sub.id, allFolders, allFiles);
     }
   }
@@ -210,8 +217,16 @@ export function DriveView({
     return trail;
   }, [mode, currentFolderId, folders]);
 
-  const activeFolders = useMemo(() => folders.filter((f) => !f.deletedAt), [folders]);
-  const activeFiles = useMemo(() => files.filter((f) => !f.deletedAt), [files]);
+  const folderMap = useMemo(() => buildFolderMap(folders), [folders]);
+
+  const activeFolders = useMemo(
+    () => folders.filter((f) => !isFolderTrashed(f, folderMap)),
+    [folders, folderMap]
+  );
+  const activeFiles = useMemo(
+    () => files.filter((f) => !isFileEffectivelyTrashed(f, folderMap)),
+    [files, folderMap]
+  );
 
   const { visibleFolders, visibleFiles } = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

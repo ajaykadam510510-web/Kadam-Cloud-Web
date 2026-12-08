@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Check, Copy, ExternalLink, Globe, Lock, Trash2 } from 'lucide-react';
 import { CloudFile, CloudFolder, SharedLink } from '../types/cloud';
 import { formatDateTime } from '../lib/format';
+import { getDisplayFileName, getDisplayFolderName } from '../lib/trashUtils';
 import { FileTypeIcon, FolderGraphic } from './FileIcon';
 
 interface SharedFilesViewProps {
@@ -34,7 +35,11 @@ export function SharedFilesView({
         const folder = s.folderId ? folderMap.get(s.folderId) : undefined;
         return {
           share: s,
-          name: folder?.name || file?.name || 'Removed item',
+          name: folder
+            ? getDisplayFolderName(folder)
+            : file
+              ? getDisplayFileName(file)
+              : 'Removed item',
           isFolder: Boolean(s.folderId),
           category: file?.category || 'other',
           variant: folder?.iconVariant || 'folder',

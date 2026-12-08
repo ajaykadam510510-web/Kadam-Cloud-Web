@@ -102,6 +102,19 @@ export interface UserProfile {
   preferences?: UserPreferences;
 }
 
+export interface TrashMetaFields {
+  hasUpdatedAt: boolean;
+  hasDeletedAt: boolean;
+  hasTrashedAt: boolean;
+  hasIsTrashed: boolean;
+  hasTrashed: boolean;
+  hasIsDeleted: boolean;
+  hasDeleted: boolean;
+  hasStatus: boolean;
+  hasOriginalName: boolean;
+  hasOriginalFilename: boolean;
+}
+
 export interface CloudFolder {
   id: string;
   userId: string;
@@ -110,6 +123,8 @@ export interface CloudFolder {
   isFavorite: boolean;
   iconVariant: 'folder' | 'camera';
   deletedAt: string | null;
+  isTrashed?: boolean;
+  trashMetaFields?: TrashMetaFields;
   createdAt: string;
   updatedAt: string;
   computedSizeBytes?: number;
@@ -120,12 +135,15 @@ export interface CloudFile {
   userId: string;
   folderId: string | null;
   name: string;
+  originalName?: string;
   storagePath: string;
   mimeType: string;
   sizeBytes: number;
   category: FileCategory;
   isFavorite: boolean;
   deletedAt: string | null;
+  isTrashed?: boolean;
+  trashMetaFields?: TrashMetaFields;
   createdAt: string;
   updatedAt: string;
 }

@@ -12,6 +12,64 @@ import {
 } from '../types/cloud';
 import { detectFileCategory } from './format';
 import { validateAvatarObjectPath } from './avatarPath';
+import {
+  buildFolderMap,
+  collectDescendantFolderIds,
+  detectRowTrashMetadata,
+  getDisplayFileName,
+  getDisplayFolderName,
+  hasTrashedNamePrefix,
+  isFolderIdTrashed,
+  makeTrashedName,
+  normalizeStoragePath,
+} from './trashUtils';
+import type { TrashMetaFields } from '../types/cloud';
+
+export function mapFolderRow(r: Record<string, any>): CloudFolder {
+  const trashMeta = detectRowTrashMetadata(r);
+  return {
+    id: r.id,
+    userId: r.user_id,
+    parentId: r.parent_id,
+    name: r.name,
+    isFavorite: Boolean(r.is_favorite),
+    iconVariant: r.icon_variant === 'camera' ? 'camera' : 'folder',
+    deletedAt: trashMeta.deletedAt,
+    isTrashed: trashMeta.isTrashed,
+    trashMetaFields: trashMeta.trashMetaFields,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+export function mapFileRow(r: Record<string, any>): CloudFile {
+  const trashMeta = detectRowTrashMetadata(r);
+  return {
+    id: r.id,
+    userId: r.user_id,
+    folderId: r.folder_id,
+    name: r.name,
+    originalName: trashMeta.originalName,
+    storagePath: r.storage_path,
+    mimeType: r.mime_type,
+    sizeBytes: Number(r.size_bytes || 0),
+    category: r.category,
+    isFavorite: Boolean(r.is_favorite),
+    deletedAt: trashMeta.deletedAt,
+    isTrashed: trashMeta.isTrashed,
+    trashMetaFields: trashMeta.trashMetaFields,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function chunkArray<T>(items: T[], size = 100): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
 
 export interface CloudWorkspaceData {
   folders: CloudFolder[];
@@ -44,6 +102,89 @@ function formatSupabaseAuthError(
 class CloudClient {
   private config: PublicConfig | null = null;
   private supabase: SupabaseClient | null = null;
+  private folderColumns: Set<string> | null = null;
+  private fileColumns: Set<string> | null = null;
+
+  private recordColumns(table: 'folders' | 'files', rows: Record<string, any>[] | null | undefined) {
+    if (!Array.isArray(rows) || rows.length === 0) return;
+    const cols = new Set(Object.keys(rows[0]));
+    if (table === 'folders') {
+      this.folderColumns = cols;
+    } else {
+      this.fileColumns = cols;
+    }
+  }
+
+  private hasTableColumn(
+    table: 'folders' | 'files',
+    meta: TrashMetaFields | undefined,
+    column: string,
+    metaFlag?: keyof TrashMetaFields,
+    defaultWhenUnknown = false
+  ): boolean {
+    if (meta && metaFlag) {
+      return Boolean(meta[metaFlag]);
+    }
+    const cols = table === 'folders' ? this.folderColumns : this.fileColumns;
+    if (cols) {
+      return cols.has(column);
+    }
+    return defaultWhenUnknown;
+  }
+
+  private extractMissingColumnError(message: string): string | null {
+    const schemaCacheMatch = /Could not find the '([^']+)' column of '[^']+' in the schema cache/i.exec(
+      message
+    );
+    if (schemaCacheMatch?.[1]) return schemaCacheMatch[1];
+    const pgMatch = /column "?([a-zA-Z0-9_]+)"? (?:of relation "[^"]+" )?does not exist/i.exec(
+      message
+    );
+    return pgMatch?.[1] ?? null;
+  }
+
+  private async updateRowWithSchemaFallback(
+    table: 'folders' | 'files',
+    id: string,
+    rawUpdates: Record<string, unknown>,
+    onNoTrashColumnFallback?: () => Record<string, unknown>
+  ): Promise<void> {
+    const sb = this.getSupabase();
+    const updates: Record<string, unknown> = { ...rawUpdates };
+    const trashColumns = new Set([
+      'deleted_at',
+      'trashed_at',
+      'is_trashed',
+      'trashed',
+      'is_deleted',
+      'deleted',
+      'status',
+    ]);
+
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (onNoTrashColumnFallback) {
+        const hasAnyTrashMutation = Object.keys(updates).some((k) => trashColumns.has(k));
+        if (!hasAnyTrashMutation) {
+          Object.assign(updates, onNoTrashColumnFallback());
+        }
+      }
+
+      if (Object.keys(updates).length === 0) return;
+
+      const { error } = await sb.from(table).update(updates).eq('id', id);
+      if (!error) return;
+
+      const missingCol = this.extractMissingColumnError(error.message || '');
+      if (missingCol && missingCol in updates) {
+        const cols = table === 'folders' ? this.folderColumns : this.fileColumns;
+        cols?.delete(missingCol);
+        delete updates[missingCol];
+        continue;
+      }
+
+      throw new Error(error.message);
+    }
+  }
 
   async init(): Promise<PublicConfig> {
     if (this.config?.configured && this.supabase) return this.config;
@@ -947,32 +1088,12 @@ class CloudClient {
     if (foldersRes.error) throw new Error(foldersRes.error.message);
     if (filesRes.error) throw new Error(filesRes.error.message);
 
-    const folders: CloudFolder[] = (foldersRes.data || []).map((r) => ({
-      id: r.id,
-      userId: r.user_id,
-      parentId: r.parent_id,
-      name: r.name,
-      isFavorite: Boolean(r.is_favorite),
-      iconVariant: r.icon_variant === 'camera' ? 'camera' : 'folder',
-      deletedAt: r.deleted_at,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    }));
+    this.recordColumns('folders', foldersRes.data);
+    this.recordColumns('files', filesRes.data);
 
-    const files: CloudFile[] = (filesRes.data || []).map((r) => ({
-      id: r.id,
-      userId: r.user_id,
-      folderId: r.folder_id,
-      name: r.name,
-      storagePath: r.storage_path,
-      mimeType: r.mime_type,
-      sizeBytes: Number(r.size_bytes || 0),
-      category: r.category,
-      isFavorite: Boolean(r.is_favorite),
-      deletedAt: r.deleted_at,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    }));
+    const folders: CloudFolder[] = (foldersRes.data || []).map((r) => mapFolderRow(r));
+
+    const files: CloudFile[] = (filesRes.data || []).map((r) => mapFileRow(r));
 
     const shares: SharedLink[] = (sharesRes.data || []).map((r) => ({
       id: r.id,
@@ -1043,42 +1164,178 @@ class CloudClient {
       .select('*')
       .single();
     if (error) throw new Error(error.message);
-    return {
-      id: data.id,
-      userId: data.user_id,
-      parentId: data.parent_id,
-      name: data.name,
-      isFavorite: Boolean(data.is_favorite),
-      iconVariant: data.icon_variant === 'camera' ? 'camera' : 'folder',
-      deletedAt: data.deleted_at,
-      createdAt: data.created_at,
-      updatedAt: data.updated_at,
-    };
+    this.recordColumns('folders', [data]);
+    return mapFolderRow(data);
   }
 
   async updateFolder(
     id: string,
-    patch: Partial<{ name: string; isFavorite: boolean; deletedAt: string | null }>
+    patch: Partial<{
+      name: string;
+      isFavorite: boolean;
+      parentId: string | null;
+      deletedAt: string | null;
+    }>
   ): Promise<void> {
     await this.init();
-    const sb = this.getSupabase();
-    const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    const updates: Record<string, unknown> = {};
+    if (this.hasTableColumn('folders', undefined, 'updated_at', undefined, true)) {
+      updates.updated_at = new Date().toISOString();
+    }
     if (patch.name !== undefined) updates.name = patch.name;
     if (patch.isFavorite !== undefined) updates.is_favorite = patch.isFavorite;
-    if (patch.deletedAt !== undefined) updates.deleted_at = patch.deletedAt;
-    const { error } = await sb.from('folders').update(updates).eq('id', id);
-    if (error) throw new Error(error.message);
+    if (patch.parentId !== undefined) updates.parent_id = patch.parentId;
+    if (
+      patch.deletedAt !== undefined &&
+      this.hasTableColumn('folders', undefined, 'deleted_at', undefined, true)
+    ) {
+      updates.deleted_at = patch.deletedAt;
+    }
+    await this.updateRowWithSchemaFallback('folders', id, updates);
   }
 
-  async deleteFolderPermanently(id: string): Promise<void> {
+  async trashFolder(folder: CloudFolder): Promise<void> {
+    await this.init();
+    const now = new Date().toISOString();
+    const meta = folder.trashMetaFields;
+    const updates: Record<string, unknown> = {};
+    if (this.hasTableColumn('folders', meta, 'updated_at', 'hasUpdatedAt', true)) {
+      updates.updated_at = now;
+    }
+    if (this.hasTableColumn('folders', meta, 'deleted_at', 'hasDeletedAt', true)) {
+      updates.deleted_at = now;
+    }
+    if (this.hasTableColumn('folders', meta, 'trashed_at', 'hasTrashedAt')) {
+      updates.trashed_at = now;
+    }
+    if (this.hasTableColumn('folders', meta, 'is_trashed', 'hasIsTrashed')) {
+      updates.is_trashed = true;
+    }
+    if (this.hasTableColumn('folders', meta, 'trashed', 'hasTrashed')) {
+      updates.trashed = true;
+    }
+    if (this.hasTableColumn('folders', meta, 'is_deleted', 'hasIsDeleted')) {
+      updates.is_deleted = true;
+    }
+    if (this.hasTableColumn('folders', meta, 'deleted', 'hasDeleted')) {
+      updates.deleted = true;
+    }
+    if (this.hasTableColumn('folders', meta, 'status', 'hasStatus')) {
+      updates.status = 'trashed';
+    }
+    await this.updateRowWithSchemaFallback('folders', folder.id, updates, () => ({
+      name: makeTrashedName(folder.name),
+    }));
+  }
+
+  async restoreFolder(folder: CloudFolder, allFolders: CloudFolder[] = []): Promise<void> {
+    await this.init();
+    const meta = folder.trashMetaFields;
+    const restoredName = getDisplayFolderName(folder);
+    const updates: Record<string, unknown> = {};
+    if (this.hasTableColumn('folders', meta, 'updated_at', 'hasUpdatedAt', true)) {
+      updates.updated_at = new Date().toISOString();
+    }
+    if (this.hasTableColumn('folders', meta, 'deleted_at', 'hasDeletedAt', true)) {
+      updates.deleted_at = null;
+    }
+    if (restoredName && (restoredName !== folder.name || hasTrashedNamePrefix(folder.name))) {
+      updates.name = restoredName;
+    }
+    const folderMap = buildFolderMap(allFolders);
+    if (folder.parentId && isFolderIdTrashed(folder.parentId, folderMap)) {
+      updates.parent_id = null;
+    }
+    if (this.hasTableColumn('folders', meta, 'trashed_at', 'hasTrashedAt')) {
+      updates.trashed_at = null;
+    }
+    if (this.hasTableColumn('folders', meta, 'is_trashed', 'hasIsTrashed')) {
+      updates.is_trashed = false;
+    }
+    if (this.hasTableColumn('folders', meta, 'trashed', 'hasTrashed')) {
+      updates.trashed = false;
+    }
+    if (this.hasTableColumn('folders', meta, 'is_deleted', 'hasIsDeleted')) {
+      updates.is_deleted = false;
+    }
+    if (this.hasTableColumn('folders', meta, 'deleted', 'hasDeleted')) {
+      updates.deleted = false;
+    }
+    if (this.hasTableColumn('folders', meta, 'status', 'hasStatus')) {
+      updates.status = 'active';
+    }
+    await this.updateRowWithSchemaFallback('folders', folder.id, updates);
+  }
+
+  async deleteFolderPermanently(
+    id: string,
+    allFolders: CloudFolder[] = [],
+    allFiles: CloudFile[] = []
+  ): Promise<void> {
     const cfg = await this.init();
     const sb = this.getSupabase();
-    const { data: childFiles } = await sb.from('files').select('storage_path').eq('folder_id', id);
-    const paths = (childFiles || []).map((f) => f.storage_path).filter(Boolean);
-    if (paths.length) {
-      await sb.storage.from(cfg.storageBucket).remove(paths);
+
+    const mergedFoldersMap = new Map<string, CloudFolder>();
+    for (const folder of allFolders) {
+      mergedFoldersMap.set(folder.id, folder);
     }
-    const { error } = await sb.from('folders').delete().eq('id', id);
+    const { data: dbFolders } = await sb.from('folders').select('id, parent_id');
+    for (const row of dbFolders || []) {
+      if (!mergedFoldersMap.has(row.id)) {
+        mergedFoldersMap.set(row.id, {
+          id: row.id,
+          userId: '',
+          parentId: row.parent_id ?? null,
+          name: '',
+          isFavorite: false,
+          iconVariant: 'folder',
+          deletedAt: null,
+          createdAt: '',
+          updatedAt: '',
+        });
+      }
+    }
+
+    const folderIdsToDelete = collectDescendantFolderIds([id], Array.from(mergedFoldersMap.values()));
+    const folderIdList = Array.from(folderIdsToDelete);
+
+    const fileIdSet = new Set<string>();
+    const storagePathSet = new Set<string>();
+
+    for (const file of allFiles) {
+      if (file.folderId && folderIdsToDelete.has(file.folderId)) {
+        fileIdSet.add(file.id);
+        const cleanPath = normalizeStoragePath(file.storagePath, cfg.storageBucket);
+        if (cleanPath) storagePathSet.add(cleanPath);
+      }
+    }
+
+    for (const folderChunk of chunkArray(folderIdList, 100)) {
+      const { data: childFiles, error: childErr } = await sb
+        .from('files')
+        .select('id, storage_path')
+        .in('folder_id', folderChunk);
+      if (childErr) throw new Error(childErr.message);
+      for (const f of childFiles || []) {
+        if (f.id) fileIdSet.add(f.id);
+        const cleanPath = normalizeStoragePath(f.storage_path || '', cfg.storageBucket);
+        if (cleanPath) storagePathSet.add(cleanPath);
+      }
+    }
+
+    const storagePaths = Array.from(storagePathSet);
+    for (const pathChunk of chunkArray(storagePaths, 100)) {
+      const { error: storageErr } = await sb.storage.from(cfg.storageBucket).remove(pathChunk);
+      if (storageErr) throw new Error(storageErr.message);
+    }
+
+    const fileIds = Array.from(fileIdSet);
+    for (const fileChunk of chunkArray(fileIds, 100)) {
+      const { error: deleteFilesErr } = await sb.from('files').delete().in('id', fileChunk);
+      if (deleteFilesErr) throw new Error(deleteFilesErr.message);
+    }
+
+    const { error } = await sb.from('folders').delete().in('id', folderIdList);
     if (error) throw new Error(error.message);
   }
 
@@ -1127,20 +1384,8 @@ class CloudClient {
           .single();
         if (error) throw new Error(error.message);
 
-        created[idx] = {
-          id: data.id,
-          userId: data.user_id,
-          folderId: data.folder_id,
-          name: data.name,
-          storagePath: data.storage_path,
-          mimeType: data.mime_type,
-          sizeBytes: Number(data.size_bytes),
-          category: data.category,
-          isFavorite: Boolean(data.is_favorite),
-          deletedAt: data.deleted_at,
-          createdAt: data.created_at,
-          updatedAt: data.updated_at,
-        };
+        this.recordColumns('files', [data]);
+        created[idx] = mapFileRow(data);
         completedCount += 1;
         onProgress?.(completedCount, fileList.length);
       }
@@ -1155,41 +1400,195 @@ class CloudClient {
     patch: Partial<{ name: string; isFavorite: boolean; folderId: string | null; deletedAt: string | null }>
   ): Promise<void> {
     await this.init();
-    const sb = this.getSupabase();
-    const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    const updates: Record<string, unknown> = {};
+    if (this.hasTableColumn('files', undefined, 'updated_at', undefined, true)) {
+      updates.updated_at = new Date().toISOString();
+    }
     if (patch.name !== undefined) updates.name = patch.name;
     if (patch.isFavorite !== undefined) updates.is_favorite = patch.isFavorite;
     if (patch.folderId !== undefined) updates.folder_id = patch.folderId;
-    if (patch.deletedAt !== undefined) updates.deleted_at = patch.deletedAt;
-    const { error } = await sb.from('files').update(updates).eq('id', id);
-    if (error) throw new Error(error.message);
+    if (
+      patch.deletedAt !== undefined &&
+      this.hasTableColumn('files', undefined, 'deleted_at', undefined, true)
+    ) {
+      updates.deleted_at = patch.deletedAt;
+    }
+    await this.updateRowWithSchemaFallback('files', id, updates);
+  }
+
+  async trashFile(file: CloudFile): Promise<void> {
+    await this.init();
+    const now = new Date().toISOString();
+    const meta = file.trashMetaFields;
+    const updates: Record<string, unknown> = {};
+    if (this.hasTableColumn('files', meta, 'updated_at', 'hasUpdatedAt', true)) {
+      updates.updated_at = now;
+    }
+    if (this.hasTableColumn('files', meta, 'deleted_at', 'hasDeletedAt', true)) {
+      updates.deleted_at = now;
+    }
+    if (this.hasTableColumn('files', meta, 'trashed_at', 'hasTrashedAt')) {
+      updates.trashed_at = now;
+    }
+    if (this.hasTableColumn('files', meta, 'is_trashed', 'hasIsTrashed')) {
+      updates.is_trashed = true;
+    }
+    if (this.hasTableColumn('files', meta, 'trashed', 'hasTrashed')) {
+      updates.trashed = true;
+    }
+    if (this.hasTableColumn('files', meta, 'is_deleted', 'hasIsDeleted')) {
+      updates.is_deleted = true;
+    }
+    if (this.hasTableColumn('files', meta, 'deleted', 'hasDeleted')) {
+      updates.deleted = true;
+    }
+    if (this.hasTableColumn('files', meta, 'status', 'hasStatus')) {
+      updates.status = 'trashed';
+    }
+    await this.updateRowWithSchemaFallback('files', file.id, updates, () => ({
+      name: makeTrashedName(file.name),
+    }));
+  }
+
+  async restoreFile(file: CloudFile, allFolders: CloudFolder[] = []): Promise<void> {
+    await this.init();
+    const meta = file.trashMetaFields;
+    const restoredName = getDisplayFileName(file);
+    const updates: Record<string, unknown> = {};
+    if (this.hasTableColumn('files', meta, 'updated_at', 'hasUpdatedAt', true)) {
+      updates.updated_at = new Date().toISOString();
+    }
+    if (this.hasTableColumn('files', meta, 'deleted_at', 'hasDeletedAt', true)) {
+      updates.deleted_at = null;
+    }
+    if (restoredName && (restoredName !== file.name || hasTrashedNamePrefix(file.name))) {
+      updates.name = restoredName;
+    }
+    const folderMap = buildFolderMap(allFolders);
+    if (file.folderId && isFolderIdTrashed(file.folderId, folderMap)) {
+      updates.folder_id = null;
+    }
+    if (this.hasTableColumn('files', meta, 'trashed_at', 'hasTrashedAt')) {
+      updates.trashed_at = null;
+    }
+    if (this.hasTableColumn('files', meta, 'is_trashed', 'hasIsTrashed')) {
+      updates.is_trashed = false;
+    }
+    if (this.hasTableColumn('files', meta, 'trashed', 'hasTrashed')) {
+      updates.trashed = false;
+    }
+    if (this.hasTableColumn('files', meta, 'is_deleted', 'hasIsDeleted')) {
+      updates.is_deleted = false;
+    }
+    if (this.hasTableColumn('files', meta, 'deleted', 'hasDeleted')) {
+      updates.deleted = false;
+    }
+    if (this.hasTableColumn('files', meta, 'status', 'hasStatus')) {
+      updates.status = 'active';
+    }
+    await this.updateRowWithSchemaFallback('files', file.id, updates);
   }
 
   async deleteFilePermanently(file: CloudFile): Promise<void> {
     const cfg = await this.init();
     const sb = this.getSupabase();
-    await sb.storage.from(cfg.storageBucket).remove([file.storagePath]);
+    const cleanPath = normalizeStoragePath(file.storagePath, cfg.storageBucket);
+    if (cleanPath) {
+      const { error: storageErr } = await sb.storage.from(cfg.storageBucket).remove([cleanPath]);
+      if (storageErr) throw new Error(storageErr.message);
+    }
     const { error } = await sb.from('files').delete().eq('id', file.id);
     if (error) throw new Error(error.message);
   }
 
-  async emptyRecycleBin(userId: string, trashedFiles: CloudFile[]): Promise<void> {
+  async emptyRecycleBin(
+    userId: string,
+    trashedFiles: CloudFile[],
+    trashedFolders: CloudFolder[] = [],
+    allFolders: CloudFolder[] = [],
+    allFiles: CloudFile[] = []
+  ): Promise<void> {
     const cfg = await this.init();
     const sb = this.getSupabase();
-    const paths = trashedFiles.map((f) => f.storagePath).filter(Boolean);
-    if (paths.length) {
-      await sb.storage.from(cfg.storageBucket).remove(paths);
+
+    const folderIdsToDelete = collectDescendantFolderIds(
+      trashedFolders.map((f) => f.id),
+      allFolders
+    );
+
+    const fileMap = new Map<string, CloudFile>();
+    for (const file of trashedFiles) {
+      fileMap.set(file.id, file);
     }
-    await sb.from('files').delete().eq('user_id', userId).not('deleted_at', 'is', null);
-    await sb.from('folders').delete().eq('user_id', userId).not('deleted_at', 'is', null);
+    for (const file of allFiles) {
+      if (file.folderId && folderIdsToDelete.has(file.folderId)) {
+        fileMap.set(file.id, file);
+      }
+    }
+
+    const storagePathSet = new Set<string>();
+    const fileIdsToDelete: string[] = [];
+    for (const file of fileMap.values()) {
+      fileIdsToDelete.push(file.id);
+      const cleanPath = normalizeStoragePath(file.storagePath, cfg.storageBucket);
+      if (cleanPath) storagePathSet.add(cleanPath);
+    }
+
+    const storagePaths = Array.from(storagePathSet);
+    for (const pathChunk of chunkArray(storagePaths, 100)) {
+      const { error: storageErr } = await sb.storage.from(cfg.storageBucket).remove(pathChunk);
+      if (storageErr) throw new Error(storageErr.message);
+    }
+
+    for (const fileChunk of chunkArray(fileIdsToDelete, 100)) {
+      const { error: delFilesErr } = await sb
+        .from('files')
+        .delete()
+        .eq('user_id', userId)
+        .in('id', fileChunk);
+      if (delFilesErr) throw new Error(delFilesErr.message);
+    }
+
+    if (this.hasTableColumn('files', undefined, 'deleted_at', undefined, false)) {
+      const { error: extraFilesErr } = await sb
+        .from('files')
+        .delete()
+        .eq('user_id', userId)
+        .not('deleted_at', 'is', null);
+      if (extraFilesErr && !this.extractMissingColumnError(extraFilesErr.message || '')) {
+        throw new Error(extraFilesErr.message);
+      }
+    }
+
+    const folderIdList = Array.from(folderIdsToDelete);
+    for (const folderChunk of chunkArray(folderIdList, 100)) {
+      const { error: delFoldersErr } = await sb
+        .from('folders')
+        .delete()
+        .eq('user_id', userId)
+        .in('id', folderChunk);
+      if (delFoldersErr) throw new Error(delFoldersErr.message);
+    }
+
+    if (this.hasTableColumn('folders', undefined, 'deleted_at', undefined, false)) {
+      const { error: extraFoldersErr } = await sb
+        .from('folders')
+        .delete()
+        .eq('user_id', userId)
+        .not('deleted_at', 'is', null);
+      if (extraFoldersErr && !this.extractMissingColumnError(extraFoldersErr.message || '')) {
+        throw new Error(extraFoldersErr.message);
+      }
+    }
   }
 
   async getFileObjectUrl(file: CloudFile): Promise<string> {
     const cfg = await this.init();
     const sb = this.getSupabase();
+    const cleanPath = normalizeStoragePath(file.storagePath, cfg.storageBucket);
     const { data, error } = await sb.storage
       .from(cfg.storageBucket)
-      .createSignedUrl(file.storagePath, 3600);
+      .createSignedUrl(cleanPath, 3600);
     if (error || !data?.signedUrl) throw new Error(error?.message || 'Unable to load file');
     return data.signedUrl;
   }
@@ -1198,7 +1597,7 @@ class CloudClient {
     const url = await this.getFileObjectUrl(file);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = file.name;
+    anchor.download = getDisplayFileName(file);
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);

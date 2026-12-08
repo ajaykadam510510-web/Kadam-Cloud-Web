@@ -2,6 +2,12 @@ import { useMemo, useState } from 'react';
 import { RotateCcw, Trash2 } from 'lucide-react';
 import { CloudFile, CloudFolder } from '../types/cloud';
 import { formatBytes, formatCategoryLabel, formatDateTime } from '../lib/format';
+import {
+  getDisplayFileName,
+  getDisplayFolderName,
+  isDirectlyTrashedFolder,
+  isFileTrashed,
+} from '../lib/trashUtils';
 import { FileTypeIcon, FolderGraphic } from './FileIcon';
 
 interface RecycleBinViewProps {
@@ -31,15 +37,15 @@ export function RecycleBinView({
   const trashedFolders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return folders
-      .filter((f) => f.deletedAt !== null)
-      .filter((f) => (!q ? true : f.name.toLowerCase().includes(q)));
+      .filter((f) => isDirectlyTrashedFolder(f))
+      .filter((f) => (!q ? true : getDisplayFolderName(f).toLowerCase().includes(q)));
   }, [folders, searchQuery]);
 
   const trashedFiles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return files
-      .filter((f) => f.deletedAt !== null)
-      .filter((f) => (!q ? true : f.name.toLowerCase().includes(q)));
+      .filter((f) => isFileTrashed(f))
+      .filter((f) => (!q ? true : getDisplayFileName(f).toLowerCase().includes(q)));
   }, [files, searchQuery]);
 
   const totalItems = trashedFolders.length + trashedFiles.length;
@@ -106,7 +112,9 @@ export function RecycleBinView({
                     <td className="pr-4 max-w-[300px]">
                       <div className="flex items-center gap-3">
                         <FolderGraphic variant={folder.iconVariant} size={19} />
-                        <span className="text-[13.5px] text-[#F2F2F2] truncate">{folder.name}</span>
+                        <span className="text-[13.5px] text-[#F2F2F2] truncate">
+                          {getDisplayFolderName(folder)}
+                        </span>
                       </div>
                     </td>
                     <td className="pr-4 text-[13px] text-[#B3B3B3] tabular-nums">
@@ -137,15 +145,17 @@ export function RecycleBinView({
                   </tr>
                 ))}
 
-                {trashedFiles.map((file) => (
+                {trashedFiles.map((file) => {
+                  const displayName = getDisplayFileName(file);
+                  return (
                   <tr
                     key={file.id}
                     className="h-[44px] border-b border-[#1E1E1E] hover:bg-[#1C1C1C] transition-colors"
                   >
                     <td className="pr-4 max-w-[300px]">
                       <div className="flex items-center gap-3">
-                        <FileTypeIcon category={file.category} name={file.name} size={18} />
-                        <span className="text-[13.5px] text-[#F2F2F2] truncate">{file.name}</span>
+                        <FileTypeIcon category={file.category} name={displayName} size={18} />
+                        <span className="text-[13.5px] text-[#F2F2F2] truncate">{displayName}</span>
                       </div>
                     </td>
                     <td className="pr-4 text-[13px] text-[#B3B3B3] tabular-nums">
@@ -178,7 +188,8 @@ export function RecycleBinView({
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

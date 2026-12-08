@@ -34,6 +34,13 @@ import {
 } from './components/SettingsView';
 import { setAppDateFormatMode } from './lib/format';
 import {
+  buildFolderMap,
+  getDisplayFileName,
+  isFileEffectivelyTrashed,
+  isFileTrashed,
+  isFolderTrashed,
+} from './lib/trashUtils';
+import {
   CollectionPickerModal,
   FilePreviewModal,
   NewFolderModal,
@@ -283,9 +290,14 @@ export default function App() {
     setPlaylists([]);
   };
 
+  const folderMap = useMemo(() => buildFolderMap(folders), [folders]);
+
   const usedBytes = useMemo(
-    () => files.filter((f) => !f.deletedAt).reduce((sum, f) => sum + f.sizeBytes, 0),
-    [files]
+    () =>
+      files
+        .filter((f) => !isFileEffectivelyTrashed(f, folderMap))
+        .reduce((sum, f) => sum + f.sizeBytes, 0),
+    [files, folderMap]
   );
 
   const notifications = useMemo<NotificationItem[]>(() => {
@@ -295,12 +307,14 @@ export default function App() {
     const allowShares = prefs?.notifyShares ?? true;
 
     const fileItems = files
-      .filter((f) => (f.deletedAt ? allowTrash : allowUploads))
+      .filter((f) => (isFileEffectivelyTrashed(f, folderMap) ? allowTrash : allowUploads))
       .slice(0, 6)
       .map((f) => ({
         id: `f-${f.id}`,
-        title: f.name,
-        detail: f.deletedAt ? 'Moved to Recycle bin' : 'Uploaded to Cloud drive',
+        title: getDisplayFileName(f),
+        detail: isFileEffectivelyTrashed(f, folderMap)
+          ? 'Moved to Recycle bin'
+          : 'Uploaded to Cloud drive',
         createdAt: f.updatedAt,
       }));
     const shareItems = allowShares
@@ -314,7 +328,7 @@ export default function App() {
     return [...fileItems, ...shareItems].sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
-  }, [files, shares, profile]);
+  }, [files, folderMap, shares, profile]);
 
   const handleUploadFiles = async (pickedFiles: File[]) => {
     if (!profile || pickedFiles.length === 0) return;
@@ -369,32 +383,32 @@ export default function App() {
 
   const handleTrashFolder = async (folder: CloudFolder) => {
     if (!profile) return;
-    await cloudClient.updateFolder(folder.id, { deletedAt: new Date().toISOString() });
+    await cloudClient.trashFolder(folder);
     if (currentFolderId === folder.id) setCurrentFolderId(null);
     await loadWorkspace(profile.id);
   };
 
   const handleTrashFile = async (file: CloudFile) => {
     if (!profile) return;
-    await cloudClient.updateFile(file.id, { deletedAt: new Date().toISOString() });
+    await cloudClient.trashFile(file);
     await loadWorkspace(profile.id);
   };
 
   const handleRestoreFolder = async (folder: CloudFolder) => {
     if (!profile) return;
-    await cloudClient.updateFolder(folder.id, { deletedAt: null });
+    await cloudClient.restoreFolder(folder, folders);
     await loadWorkspace(profile.id);
   };
 
   const handleRestoreFile = async (file: CloudFile) => {
     if (!profile) return;
-    await cloudClient.updateFile(file.id, { deletedAt: null });
+    await cloudClient.restoreFile(file, folders);
     await loadWorkspace(profile.id);
   };
 
   const handleDeleteFolderPermanently = async (folder: CloudFolder) => {
     if (!profile) return;
-    await cloudClient.deleteFolderPermanently(folder.id);
+    await cloudClient.deleteFolderPermanently(folder.id, folders, files);
     await loadWorkspace(profile.id);
   };
 
@@ -406,8 +420,15 @@ export default function App() {
 
   const handleEmptyBin = async () => {
     if (!profile) return;
-    const trashed = files.filter((f) => f.deletedAt !== null);
-    await cloudClient.emptyRecycleBin(profile.id, trashed);
+    const trashedFilesList = files.filter((f) => isFileTrashed(f));
+    const trashedFoldersList = folders.filter((f) => isFolderTrashed(f, folderMap));
+    await cloudClient.emptyRecycleBin(
+      profile.id,
+      trashedFilesList,
+      trashedFoldersList,
+      folders,
+      files
+    );
     await loadWorkspace(profile.id);
   };
 
@@ -421,7 +442,7 @@ export default function App() {
   const handleShareFile = async (file: CloudFile) => {
     if (!profile) return;
     const share = await cloudClient.createShareLink(profile.id, { fileId: file.id });
-    setShareModalData({ share, name: file.name });
+    setShareModalData({ share, name: getDisplayFileName(file) });
     await loadWorkspace(profile.id);
   };
 
@@ -616,6 +637,7 @@ export default function App() {
           <MediaView
             kind={activePage}
             files={files}
+            folders={folders}
             searchQuery={searchQuery}
             viewMode={viewMode === 'list' ? 'grid' : 'list'}
             onChangeViewMode={(m) => handleToggleViewMode(m)}
@@ -640,6 +662,7 @@ export default function App() {
             albums={albums}
             playlists={playlists}
             files={files}
+            folders={folders}
             searchQuery={searchQuery}
             onCreateAlbum={async (name, description) => {
               await cloudClient.createAlbum(profile.id, name, description);
@@ -711,8 +734,8 @@ export default function App() {
           <ProfileView
             profile={profile}
             usedBytes={usedBytes}
-            fileCount={files.filter((f) => !f.deletedAt).length}
-            folderCount={folders.filter((f) => !f.deletedAt).length}
+            fileCount={files.filter((f) => !isFileEffectivelyTrashed(f, folderMap)).length}
+            folderCount={folders.filter((f) => !isFolderTrashed(f, folderMap)).length}
             onProfileUpdated={setProfile}
           />
         )}

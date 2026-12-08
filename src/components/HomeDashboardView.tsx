@@ -22,6 +22,11 @@ import {
   UserProfile,
 } from '../types/cloud';
 import { formatBytes } from '../lib/format';
+import {
+  buildFolderMap,
+  isFileEffectivelyTrashed,
+  isFolderTrashed,
+} from '../lib/trashUtils';
 import { UserAvatar } from './UserAvatar';
 
 interface HomeDashboardViewProps {
@@ -109,9 +114,10 @@ export function DashboardProfileSidebar({
   usedBytes: number;
   onNavigate: (page: AppPage) => void;
 }) {
-  const activeFolders = folders.filter((f) => !f.deletedAt);
-  const activeFiles = files.filter((f) => !f.deletedAt);
-  const trashedFiles = files.filter((f) => f.deletedAt !== null);
+  const folderMap = buildFolderMap(folders);
+  const activeFolders = folders.filter((f) => !isFolderTrashed(f, folderMap));
+  const activeFiles = files.filter((f) => !isFileEffectivelyTrashed(f, folderMap));
+  const trashedFiles = files.filter((f) => isFileEffectivelyTrashed(f, folderMap));
   const limitBytes = profile.storageLimitBytes || 20 * 1024 * 1024 * 1024;
   const binBytes = trashedFiles.reduce((sum, f) => sum + f.sizeBytes, 0);
 
@@ -230,9 +236,10 @@ export function HomeDashboardView({
   onNavigate,
   onOpenUpgrade,
 }: HomeDashboardViewProps) {
-  const activeFolders = folders.filter((f) => !f.deletedAt);
-  const activeFiles = files.filter((f) => !f.deletedAt);
-  const trashedFiles = files.filter((f) => f.deletedAt !== null);
+  const folderMap = buildFolderMap(folders);
+  const activeFolders = folders.filter((f) => !isFolderTrashed(f, folderMap));
+  const activeFiles = files.filter((f) => !isFileEffectivelyTrashed(f, folderMap));
+  const trashedFiles = files.filter((f) => isFileEffectivelyTrashed(f, folderMap));
 
   const limitBytes = profile.storageLimitBytes || 20 * 1024 * 1024 * 1024;
   const binBytes = trashedFiles.reduce((sum, f) => sum + f.sizeBytes, 0);

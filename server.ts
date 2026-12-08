@@ -4,6 +4,11 @@ import path from 'path';
 import { createClient } from '@supabase/supabase-js';
 import { createServer as createViteServer } from 'vite';
 import { validateAvatarObjectPath } from './src/lib/avatarPath.ts';
+import {
+  detectRowTrashMetadata,
+  extractOriginalFileName,
+  normalizeStoragePath,
+} from './src/lib/trashUtils.ts';
 
 dotenv.config();
 
@@ -336,22 +341,45 @@ async function startServer() {
       .update({ view_count: (link.view_count || 0) + 1 })
       .eq('id', link.id);
 
+    const isFolderChainTrashed = async (startFolderId: string | null | undefined) => {
+      let cursor = startFolderId || null;
+      const visited = new Set<string>();
+      while (cursor && visited.size < 20) {
+        if (visited.has(cursor)) break;
+        visited.add(cursor);
+        const { data: parentFolder } = await supabaseAdmin
+          .from('folders')
+          .select('*')
+          .eq('id', cursor)
+          .maybeSingle();
+        if (!parentFolder) break;
+        if (detectRowTrashMetadata(parentFolder).isTrashed) return true;
+        cursor = parentFolder.parent_id || null;
+      }
+      return false;
+    };
+
     if (link.file_id) {
       const { data: file } = await supabaseAdmin
         .from('files')
         .select('*')
         .eq('id', link.file_id)
-        .is('deleted_at', null)
         .single();
-      if (!file) return res.status(404).json({ error: 'Shared file no longer exists' });
+      if (!file || detectRowTrashMetadata(file).isTrashed) {
+        return res.status(404).json({ error: 'Shared file no longer exists' });
+      }
+      if (file.folder_id && (await isFolderChainTrashed(file.folder_id))) {
+        return res.status(404).json({ error: 'Shared file no longer exists' });
+      }
 
+      const cleanStoragePath = normalizeStoragePath(file.storage_path || '', STORAGE_BUCKET);
       const { data: signed } = await supabaseAdmin.storage
         .from(STORAGE_BUCKET)
-        .createSignedUrl(file.storage_path, 3600);
+        .createSignedUrl(cleanStoragePath, 3600);
 
       return res.json({
         kind: 'file',
-        name: file.name,
+        name: extractOriginalFileName(file.name, file.original_name),
         mimeType: file.mime_type,
         sizeBytes: file.size_bytes,
         category: file.category,
@@ -365,21 +393,35 @@ async function startServer() {
         .from('folders')
         .select('*')
         .eq('id', link.folder_id)
-        .is('deleted_at', null)
         .single();
-      if (!folder) return res.status(404).json({ error: 'Shared folder no longer exists' });
+      if (!folder || detectRowTrashMetadata(folder).isTrashed) {
+        return res.status(404).json({ error: 'Shared folder no longer exists' });
+      }
+      if (folder.parent_id && (await isFolderChainTrashed(folder.parent_id))) {
+        return res.status(404).json({ error: 'Shared folder no longer exists' });
+      }
 
       const { data: files } = await supabaseAdmin
         .from('files')
-        .select('id, name, mime_type, size_bytes, category, created_at')
-        .eq('folder_id', folder.id)
-        .is('deleted_at', null);
+        .select('*')
+        .eq('folder_id', folder.id);
+
+      const activeFolderFiles = (files || [])
+        .filter((f) => !detectRowTrashMetadata(f).isTrashed)
+        .map((f) => ({
+          id: f.id,
+          name: extractOriginalFileName(f.name, f.original_name),
+          mime_type: f.mime_type,
+          size_bytes: f.size_bytes,
+          category: f.category,
+          created_at: f.created_at,
+        }));
 
       return res.json({
         kind: 'folder',
-        name: folder.name,
+        name: extractOriginalFileName(folder.name, folder.original_name),
         createdAt: folder.created_at,
-        files: files || [],
+        files: activeFolderFiles,
       });
     }
 

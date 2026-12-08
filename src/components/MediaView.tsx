@@ -11,14 +11,16 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { CloudFile, ViewMode } from '../types/cloud';
+import { CloudFile, CloudFolder, ViewMode } from '../types/cloud';
 import { formatBytes, formatDateTime } from '../lib/format';
 import { cloudClient } from '../lib/cloudClient';
+import { buildFolderMap, isFileEffectivelyTrashed } from '../lib/trashUtils';
 import { FileTypeIcon } from './FileIcon';
 
 interface MediaViewProps {
   kind: 'photos' | 'videos';
   files: CloudFile[];
+  folders?: CloudFolder[];
   searchQuery: string;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
@@ -93,6 +95,7 @@ function MediaThumbnail({ file, kind }: { file: CloudFile; kind: 'photos' | 'vid
 export function MediaView({
   kind,
   files,
+  folders = [],
   searchQuery,
   viewMode,
   onChangeViewMode,
@@ -107,15 +110,17 @@ export function MediaView({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [onlyFavorites, setOnlyFavorites] = useState(false);
 
+  const folderMap = useMemo(() => buildFolderMap(folders), [folders]);
+
   const items = useMemo(() => {
     const targetCategory = kind === 'photos' ? 'image' : 'video';
     const q = searchQuery.trim().toLowerCase();
     return files
-      .filter((f) => !f.deletedAt && f.category === targetCategory)
+      .filter((f) => !isFileEffectivelyTrashed(f, folderMap) && f.category === targetCategory)
       .filter((f) => (!onlyFavorites ? true : f.isFavorite))
       .filter((f) => (!q ? true : f.name.toLowerCase().includes(q)))
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [files, kind, searchQuery, onlyFavorites]);
+  }, [files, folderMap, kind, searchQuery, onlyFavorites]);
 
   return (
     <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-6">

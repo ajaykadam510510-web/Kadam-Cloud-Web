@@ -10,9 +10,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { Album, CloudFile, Playlist } from '../types/cloud';
+import { Album, CloudFile, CloudFolder, Playlist } from '../types/cloud';
 import { formatBytes, formatDateTime } from '../lib/format';
 import { cloudClient } from '../lib/cloudClient';
+import { buildFolderMap, isFileEffectivelyTrashed } from '../lib/trashUtils';
 import { FileTypeIcon } from './FileIcon';
 
 interface CollectionsViewProps {
@@ -20,6 +21,7 @@ interface CollectionsViewProps {
   albums: Album[];
   playlists: Playlist[];
   files: CloudFile[];
+  folders?: CloudFolder[];
   searchQuery: string;
   onCreateAlbum: (name: string, description: string) => Promise<void>;
   onDeleteAlbum: (id: string) => Promise<void>;
@@ -78,6 +80,7 @@ export function CollectionsView({
   albums,
   playlists,
   files,
+  folders = [],
   searchQuery,
   onCreateAlbum,
   onDeleteAlbum,
@@ -100,7 +103,11 @@ export function CollectionsView({
   const [playingIndex, setPlayingIndex] = useState<number>(0);
   const [playingUrl, setPlayingUrl] = useState<string | null>(null);
 
-  const activeFiles = useMemo(() => files.filter((f) => !f.deletedAt), [files]);
+  const folderMap = useMemo(() => buildFolderMap(folders), [folders]);
+  const activeFiles = useMemo(
+    () => files.filter((f) => !isFileEffectivelyTrashed(f, folderMap)),
+    [files, folderMap]
+  );
   const fileMap = useMemo(() => new Map(activeFiles.map((f) => [f.id, f])), [activeFiles]);
 
   const eligibleFiles = useMemo(() => {

@@ -33,6 +33,11 @@ import {
 } from '../types/cloud';
 import { formatBytes, formatDateTime, setAppDateFormatMode } from '../lib/format';
 import { cloudClient } from '../lib/cloudClient';
+import {
+  buildFolderMap,
+  isFileEffectivelyTrashed,
+  isFolderTrashed,
+} from '../lib/trashUtils';
 import { UserAvatar } from './UserAvatar';
 
 export type SettingsSectionId =
@@ -623,9 +628,10 @@ export function SettingsView({
 
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
-  const activeFiles = files.filter((f) => !f.deletedAt);
-  const activeFolders = folders.filter((f) => !f.deletedAt);
-  const trashedFiles = files.filter((f) => f.deletedAt !== null);
+  const folderMap = buildFolderMap(folders);
+  const activeFiles = files.filter((f) => !isFileEffectivelyTrashed(f, folderMap));
+  const activeFolders = folders.filter((f) => !isFolderTrashed(f, folderMap));
+  const trashedFiles = files.filter((f) => isFileEffectivelyTrashed(f, folderMap));
   const binBytes = trashedFiles.reduce((sum, f) => sum + f.sizeBytes, 0);
   const totalOccupiedBytes = usedBytes + binBytes;
   const limitBytes = profile.storageLimitBytes || 20 * 1024 * 1024 * 1024;
