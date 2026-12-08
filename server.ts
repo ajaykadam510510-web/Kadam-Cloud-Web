@@ -1,0 +1,333 @@
+import express, { Request, Response, NextFunction } from 'express';
+import dotenv from 'dotenv';
+import path from 'path';
+import { createClient } from '@supabase/supabase-js';
+import { createServer as createViteServer } from 'vite';
+
+dotenv.config();
+
+const PORT = 3000;
+const STORAGE_BUCKET = 'kadam-cloud-files';
+
+const SUPABASE_URL = (
+  process.env.SUPABASE_URL ||
+  process.env.VITE_SUPABASE_URL ||
+  process.env.NEXT_PUBLIC_SUPABASE_URL ||
+  ''
+).trim();
+
+const SUPABASE_ANON_KEY = (
+  process.env.SUPABASE_ANON_KEY ||
+  process.env.VITE_SUPABASE_ANON_KEY ||
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+  process.env.SUPABASE_PUBLISHABLE_KEY ||
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+  ''
+).trim();
+
+const SUPABASE_SERVICE_ROLE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+
+function getJwtRole(token: string): string | null {
+  try {
+    if (!token.includes('.')) return null;
+    const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+    return typeof payload.role === 'string' ? payload.role : null;
+  } catch {
+    return null;
+  }
+}
+
+function getProjectRef(url: string): string {
+  try {
+    const host = new URL(url).hostname;
+    return host.split('.')[0] || '';
+  } catch {
+    return '';
+  }
+}
+
+const missingVars: string[] = [];
+if (!SUPABASE_URL) missingVars.push('SUPABASE_URL');
+if (!SUPABASE_ANON_KEY) missingVars.push('SUPABASE_ANON_KEY');
+
+const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+const serviceKeyRole = SUPABASE_SERVICE_ROLE_KEY ? getJwtRole(SUPABASE_SERVICE_ROLE_KEY) : null;
+const hasValidServiceRoleKey = Boolean(
+  SUPABASE_SERVICE_ROLE_KEY && serviceKeyRole !== 'anon'
+);
+
+if (SUPABASE_SERVICE_ROLE_KEY && serviceKeyRole === 'anon') {
+  console.warn(
+    '[Kadam Cloud] SUPABASE_SERVICE_ROLE_KEY has role "anon" instead of "service_role". Admin operations and public share link lookup require the service_role secret key.'
+  );
+}
+
+const supabasePublic = isSupabaseConfigured
+  ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    })
+  : null;
+
+const supabaseAdmin =
+  SUPABASE_URL && hasValidServiceRoleKey
+    ? createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      })
+    : null;
+
+interface AuthedRequest extends Request {
+  authUser?: {
+    id: string;
+    email: string;
+  };
+}
+
+async function requireSupabaseAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (!supabasePublic) {
+    return res.status(503).json({
+      error: 'Supabase is not configured on the server.',
+      missingVars,
+    });
+  }
+
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Missing Bearer access token.' });
+  }
+
+  const token = header.slice('Bearer '.length).trim();
+  if (!token) {
+    return res.status(401).json({ error: 'Empty Bearer access token.' });
+  }
+
+  try {
+    const { data, error } = await supabasePublic.auth.getUser(token);
+    if (error || !data.user) {
+      return res.status(401).json({ error: error?.message || 'Invalid or expired Supabase session.' });
+    }
+    req.authUser = {
+      id: data.user.id,
+      email: data.user.email || '',
+    };
+    next();
+  } catch (err) {
+    return res.status(401).json({
+      error: err instanceof Error ? err.message : 'Unable to verify session token.',
+    });
+  }
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '10mb' }));
+
+  // Public runtime configuration (never exposes SUPABASE_SERVICE_ROLE_KEY)
+  app.get('/api/public-config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      configured: isSupabaseConfigured,
+      supabaseUrl: SUPABASE_URL,
+      supabaseAnonKey: SUPABASE_ANON_KEY,
+      storageBucket: STORAGE_BUCKET,
+      projectRef: getProjectRef(SUPABASE_URL),
+      missingVars,
+    });
+  });
+
+  // Protected server-side session verification endpoint
+  app.get('/api/auth/session', requireSupabaseAuth, (req: AuthedRequest, res) => {
+    res.json({
+      authenticated: true,
+      user: req.authUser,
+    });
+  });
+
+  // Protected avatar signed-URL resolver (falls back to admin signer if storage SELECT RLS is missing)
+  app.get('/api/avatar-url', requireSupabaseAuth, async (req: AuthedRequest, res) => {
+    const rawPath = String(req.query.path || '').trim();
+    const uid = req.authUser?.id;
+    if (!uid || !rawPath || rawPath.includes('..') || !rawPath.startsWith(`${uid}/`)) {
+      return res.status(400).json({ error: 'Invalid avatar path.' });
+    }
+    if (!supabaseAdmin) {
+      return res.status(503).json({ error: 'Server storage signing is unavailable.' });
+    }
+    const { data, error } = await supabaseAdmin.storage
+      .from(STORAGE_BUCKET)
+      .createSignedUrl(rawPath, 3600);
+    if (error || !data?.signedUrl) {
+      return res.status(404).json({ error: error?.message || 'Unable to sign avatar URL.' });
+    }
+    return res.json({ signedUrl: data.signedUrl });
+  });
+
+  // Protected avatar upload fallback when client Storage RLS blocks direct browser uploads
+  app.post('/api/avatar/upload', requireSupabaseAuth, async (req: AuthedRequest, res) => {
+    const uid = req.authUser?.id;
+    const { fileName, mimeType, base64 } = (req.body || {}) as {
+      fileName?: string;
+      mimeType?: string;
+      base64?: string;
+    };
+    if (!uid || typeof fileName !== 'string' || typeof base64 !== 'string' || !base64) {
+      return res.status(400).json({ error: 'Invalid avatar payload.' });
+    }
+    const allowedMime = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+    const safeMime =
+      typeof mimeType === 'string' && allowedMime.includes(mimeType) ? mimeType : 'image/png';
+    if (!supabaseAdmin) {
+      return res.status(503).json({ error: 'Server avatar upload is unavailable.' });
+    }
+
+    const buffer = Buffer.from(base64, 'base64');
+    if (buffer.length === 0 || buffer.length > 6 * 1024 * 1024) {
+      return res.status(400).json({ error: 'Avatar image must be under 6 MB.' });
+    }
+
+    const safeName = fileName.replace(/[^\w.\-]/g, '_') || 'avatar.png';
+    const storagePath = `${uid}/avatars/${Date.now()}-${safeName}`;
+    const { error: uploadErr } = await supabaseAdmin.storage
+      .from(STORAGE_BUCKET)
+      .upload(storagePath, buffer, { contentType: safeMime, upsert: false });
+    if (uploadErr) {
+      return res.status(500).json({ error: uploadErr.message });
+    }
+
+    const { data: signed } = await supabaseAdmin.storage
+      .from(STORAGE_BUCKET)
+      .createSignedUrl(storagePath, 3600);
+
+    return res.json({
+      storagePath,
+      signedUrl: signed?.signedUrl || null,
+    });
+  });
+
+  // Protected cleanup for replaced avatar files after DB update succeeds
+  app.post('/api/avatar/cleanup', requireSupabaseAuth, async (req: AuthedRequest, res) => {
+    const uid = req.authUser?.id;
+    const oldPath = String((req.body as { oldPath?: string })?.oldPath || '').trim();
+    if (!uid || !oldPath || oldPath.includes('..') || !oldPath.startsWith(`${uid}/`)) {
+      return res.status(400).json({ error: 'Invalid avatar cleanup path.' });
+    }
+    if (!supabaseAdmin) {
+      return res.status(503).json({ error: 'Server storage cleanup is unavailable.' });
+    }
+    const { data: prof } = await supabaseAdmin
+      .from('profiles')
+      .select('avatar_path')
+      .eq('id', uid)
+      .maybeSingle();
+    if (prof?.avatar_path === oldPath) {
+      return res.status(409).json({ error: 'Cannot remove the currently active avatar.' });
+    }
+    const { error } = await supabaseAdmin.storage.from(STORAGE_BUCKET).remove([oldPath]);
+    if (error) {
+      return res.status(500).json({ error: error.message });
+    }
+    return res.json({ removed: true });
+  });
+
+  // Public Share Link Resolution via server-side Supabase Admin client
+  app.get('/api/share/:token', async (req, res) => {
+    const token = String(req.params.token || '').trim();
+    if (!token) return res.status(400).json({ error: 'Missing share token' });
+
+    if (!isSupabaseConfigured || !supabaseAdmin) {
+      return res.status(503).json({
+        error:
+          'Public share links require SUPABASE_URL and a valid service_role SUPABASE_SERVICE_ROLE_KEY on the server.',
+      });
+    }
+
+    const { data: link, error } = await supabaseAdmin
+      .from('shared_links')
+      .select('*')
+      .eq('token', token)
+      .single();
+
+    if (error || !link || !link.is_public) {
+      return res.status(404).json({ error: 'Shared item not found or link is private' });
+    }
+    if (link.expires_at && new Date(link.expires_at).getTime() < Date.now()) {
+      return res.status(410).json({ error: 'This shared link has expired' });
+    }
+
+    await supabaseAdmin
+      .from('shared_links')
+      .update({ view_count: (link.view_count || 0) + 1 })
+      .eq('id', link.id);
+
+    if (link.file_id) {
+      const { data: file } = await supabaseAdmin
+        .from('files')
+        .select('*')
+        .eq('id', link.file_id)
+        .is('deleted_at', null)
+        .single();
+      if (!file) return res.status(404).json({ error: 'Shared file no longer exists' });
+
+      const { data: signed } = await supabaseAdmin.storage
+        .from(STORAGE_BUCKET)
+        .createSignedUrl(file.storage_path, 3600);
+
+      return res.json({
+        kind: 'file',
+        name: file.name,
+        mimeType: file.mime_type,
+        sizeBytes: file.size_bytes,
+        category: file.category,
+        createdAt: file.created_at,
+        downloadUrl: signed?.signedUrl || null,
+      });
+    }
+
+    if (link.folder_id) {
+      const { data: folder } = await supabaseAdmin
+        .from('folders')
+        .select('*')
+        .eq('id', link.folder_id)
+        .is('deleted_at', null)
+        .single();
+      if (!folder) return res.status(404).json({ error: 'Shared folder no longer exists' });
+
+      const { data: files } = await supabaseAdmin
+        .from('files')
+        .select('id, name, mime_type, size_bytes, category, created_at')
+        .eq('folder_id', folder.id)
+        .is('deleted_at', null);
+
+      return res.json({
+        kind: 'folder',
+        name: folder.name,
+        createdAt: folder.created_at,
+        files: files || [],
+      });
+    }
+
+    return res.status(404).json({ error: 'Shared item not found' });
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `Kadam Cloud server running on http://0.0.0.0:${PORT} (project: ${getProjectRef(SUPABASE_URL) || 'unconfigured'})`
+    );
+  });
+}
+
+startServer();

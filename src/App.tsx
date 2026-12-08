@@ -1,0 +1,825 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Album,
+  AppPage,
+  CloudFile,
+  CloudFolder,
+  NotificationItem,
+  Playlist,
+  PublicConfig,
+  SharedLink,
+  UserProfile,
+  ViewMode,
+} from './types/cloud';
+import { cloudClient } from './lib/cloudClient';
+import { AuthScreen } from './components/AuthScreen';
+import { PublicShareView } from './components/PublicShareView';
+import { Sidebar } from './components/Sidebar';
+import { TopHeader } from './components/TopHeader';
+import { RightPanel, RightPanelKind } from './components/RightPanel';
+import {
+  DashboardProfileSidebar,
+  HomeDashboardView,
+} from './components/HomeDashboardView';
+import { DriveView } from './components/DriveView';
+import { MediaView } from './components/MediaView';
+import { CollectionsView } from './components/CollectionsView';
+import { SharedFilesView } from './components/SharedFilesView';
+import { RecycleBinView } from './components/RecycleBinView';
+import { ProfileView } from './components/ProfileView';
+import {
+  SettingsSectionId,
+  SettingsSidebar,
+  SettingsView,
+} from './components/SettingsView';
+import { setAppDateFormatMode } from './lib/format';
+import {
+  CollectionPickerModal,
+  FilePreviewModal,
+  NewFolderModal,
+  RenameModal,
+  ShareModal,
+  UpgradeModal,
+} from './components/Modals';
+
+export default function App() {
+  const [shareToken, setShareToken] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('share');
+  });
+
+  const [booting, setBooting] = useState(true);
+  const [publicConfig, setPublicConfig] = useState<PublicConfig>({
+    configured: false,
+    supabaseUrl: '',
+    supabaseAnonKey: '',
+    storageBucket: 'kadam-cloud-files',
+    missingVars: ['SUPABASE_URL', 'SUPABASE_ANON_KEY'],
+  });
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+
+  const [activePage, setActivePage] = useState<AppPage>('drive');
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('account');
+  const [activeRightPanel, setActiveRightPanel] = useState<RightPanelKind>(null);
+  const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [scopeActive, setScopeActive] = useState(true);
+  const [viewMode, setViewMode] = useState<ViewMode>('list');
+
+  const [folders, setFolders] = useState<CloudFolder[]>([]);
+  const [files, setFiles] = useState<CloudFile[]>([]);
+  const [shares, setShares] = useState<SharedLink[]>([]);
+  const [albums, setAlbums] = useState<Album[]>([]);
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
+
+  // Modals state
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<{
+    kind: 'folder' | 'file';
+    id: string;
+    name: string;
+  } | null>(null);
+  const [shareModalData, setShareModalData] = useState<{
+    share: SharedLink;
+    name: string;
+  } | null>(null);
+  const [previewFile, setPreviewFile] = useState<CloudFile | null>(null);
+  const [collectionPickerTarget, setCollectionPickerTarget] = useState<{
+    kind: 'album' | 'playlist';
+    file: CloudFile;
+  } | null>(null);
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
+
+  const loadWorkspace = useCallback(async (userId: string) => {
+    setWorkspaceLoading(true);
+    setErrorBanner(null);
+    try {
+      const data = await cloudClient.fetchWorkspace(userId);
+      setFolders(data.folders);
+      setFiles(data.files);
+      setShares(data.shares);
+      setAlbums(data.albums);
+      setPlaylists(data.playlists);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to load workspace');
+    } finally {
+      setWorkspaceLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let unsubscribe = () => {};
+
+    (async () => {
+      try {
+        const cfg = await cloudClient.init();
+        if (!active) return;
+        setPublicConfig(cfg);
+
+        if (cfg.configured) {
+          const user = await cloudClient.getSessionUser();
+          if (!active) return;
+          if (user) {
+            setProfile(user);
+            setViewMode(user.defaultView);
+            setAppDateFormatMode(user.preferences?.dateFormat || 'locale');
+            if (user.preferences?.homePage) {
+              setActivePage(user.preferences.homePage);
+            }
+            await loadWorkspace(user.id);
+          }
+
+          unsubscribe = cloudClient.onAuthStateChange(async (event, session) => {
+            if (!active) return;
+            if (event === 'SIGNED_OUT' || !session?.user) {
+              setProfile(null);
+              setFolders([]);
+              setFiles([]);
+              setShares([]);
+              setAlbums([]);
+              setPlaylists([]);
+              return;
+            }
+            if (
+              event === 'SIGNED_IN' ||
+              event === 'TOKEN_REFRESHED' ||
+              event === 'USER_UPDATED' ||
+              event === 'PASSWORD_RECOVERY'
+            ) {
+              await cloudClient.verifyServerSession(session.access_token);
+              const refreshedProfile = await cloudClient.fetchSupabaseProfile(
+                session.user.id,
+                session.user.email || '',
+                (session.user.user_metadata?.full_name as string | undefined) || '',
+                session.user.created_at
+              );
+              if (!active) return;
+              setProfile(refreshedProfile);
+              setViewMode(refreshedProfile.defaultView);
+              setAppDateFormatMode(refreshedProfile.preferences?.dateFormat || 'locale');
+              if (event === 'PASSWORD_RECOVERY') {
+                setSettingsSection('security');
+                setActivePage('settings');
+              } else if (event === 'SIGNED_IN') {
+                if (refreshedProfile.preferences?.homePage) {
+                  setActivePage(refreshedProfile.preferences.homePage);
+                }
+                await loadWorkspace(refreshedProfile.id);
+              }
+            }
+          });
+        }
+      } catch (err) {
+        if (active) {
+          setErrorBanner(err instanceof Error ? err.message : 'Failed to initialize authentication');
+        }
+      } finally {
+        if (active) setBooting(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [loadWorkspace]);
+
+  const refreshProfile = useCallback(async () => {
+    try {
+      const fresh = await cloudClient.getSessionUser();
+      if (fresh) {
+        setProfile(fresh);
+        setViewMode(fresh.defaultView);
+        setAppDateFormatMode(fresh.preferences?.dateFormat || 'locale');
+      }
+    } catch {
+      // ignore background refresh error
+    }
+  }, []);
+
+  const profileRef = useRef<UserProfile | null>(null);
+  profileRef.current = profile;
+
+  useEffect(() => {
+    const uid = profile?.id;
+    if (!uid) return;
+    let lastSync = Date.now();
+    let lastAvatarRefresh = 0;
+
+    const unsubRealtime = cloudClient.subscribeToProfileChanges(uid, () => {
+      lastSync = Date.now();
+      void refreshProfile();
+    });
+
+    const onFocus = () => {
+      if (Date.now() - lastSync > 8000) {
+        lastSync = Date.now();
+        void refreshProfile();
+      }
+    };
+
+    const onAvatarExpired = () => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+      const now = Date.now();
+      if (now - lastAvatarRefresh < 10000) return;
+      lastAvatarRefresh = now;
+      void cloudClient
+        .refreshSignedAvatarUrl(currentProfile)
+        .then((updated) => {
+          setProfile((prev) =>
+            prev && prev.id === updated.id
+              ? { ...prev, avatarPath: updated.avatarPath, avatarUrl: updated.avatarUrl }
+              : prev
+          );
+        })
+        .catch(() => {});
+    };
+
+    const expiryInterval = window.setInterval(() => {
+      if (profileRef.current?.avatarPath) {
+        onAvatarExpired();
+      }
+    }, 45 * 60 * 1000);
+
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('kadam-avatar-refresh', onAvatarExpired);
+
+    return () => {
+      unsubRealtime();
+      window.clearInterval(expiryInterval);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('kadam-avatar-refresh', onAvatarExpired);
+    };
+  }, [profile?.id, refreshProfile]);
+
+  const handleAuthenticated = async (user: UserProfile) => {
+    setProfile(user);
+    setViewMode(user.defaultView);
+    setAppDateFormatMode(user.preferences?.dateFormat || 'locale');
+    setActivePage(user.preferences?.homePage || 'drive');
+    setCurrentFolderId(null);
+    await loadWorkspace(user.id);
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await cloudClient.signOut();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Sign out failed');
+    }
+    setProfile(null);
+    setFolders([]);
+    setFiles([]);
+    setShares([]);
+    setAlbums([]);
+    setPlaylists([]);
+  };
+
+  const usedBytes = useMemo(
+    () => files.filter((f) => !f.deletedAt).reduce((sum, f) => sum + f.sizeBytes, 0),
+    [files]
+  );
+
+  const notifications = useMemo<NotificationItem[]>(() => {
+    const prefs = profile?.preferences;
+    const allowUploads = prefs?.notifyUploads ?? true;
+    const allowTrash = prefs?.notifyTrash ?? true;
+    const allowShares = prefs?.notifyShares ?? true;
+
+    const fileItems = files
+      .filter((f) => (f.deletedAt ? allowTrash : allowUploads))
+      .slice(0, 6)
+      .map((f) => ({
+        id: `f-${f.id}`,
+        title: f.name,
+        detail: f.deletedAt ? 'Moved to Recycle bin' : 'Uploaded to Cloud drive',
+        createdAt: f.updatedAt,
+      }));
+    const shareItems = allowShares
+      ? shares.slice(0, 4).map((s) => ({
+          id: `s-${s.id}`,
+          title: 'Share link created',
+          detail: `${s.viewCount} views`,
+          createdAt: s.createdAt,
+        }))
+      : [];
+    return [...fileItems, ...shareItems].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }, [files, shares, profile]);
+
+  const handleUploadFiles = async (pickedFiles: File[]) => {
+    if (!profile || pickedFiles.length === 0) return;
+    setErrorBanner(null);
+    setUploadProgress({ done: 0, total: pickedFiles.length });
+    try {
+      const targetFolder = activePage === 'drive' ? currentFolderId : null;
+      await cloudClient.uploadFiles(
+        profile.id,
+        pickedFiles,
+        targetFolder,
+        (done, total) => {
+          setUploadProgress({ done, total });
+        },
+        profile.preferences?.parallelUploads ?? 6
+      );
+      await loadWorkspace(profile.id);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'File upload failed');
+    } finally {
+      setUploadProgress(null);
+    }
+  };
+
+  const handleCreateFolder = async (name: string) => {
+    if (!profile) return;
+    await cloudClient.createFolder(profile.id, name, currentFolderId);
+    await loadWorkspace(profile.id);
+  };
+
+  const handleRenameSubmit = async (nextName: string) => {
+    if (!profile || !renameTarget) return;
+    if (renameTarget.kind === 'folder') {
+      await cloudClient.updateFolder(renameTarget.id, { name: nextName });
+    } else {
+      await cloudClient.updateFile(renameTarget.id, { name: nextName });
+    }
+    await loadWorkspace(profile.id);
+  };
+
+  const handleToggleFolderFavorite = async (folder: CloudFolder) => {
+    if (!profile) return;
+    await cloudClient.updateFolder(folder.id, { isFavorite: !folder.isFavorite });
+    await loadWorkspace(profile.id);
+  };
+
+  const handleToggleFileFavorite = async (file: CloudFile) => {
+    if (!profile) return;
+    await cloudClient.updateFile(file.id, { isFavorite: !file.isFavorite });
+    await loadWorkspace(profile.id);
+  };
+
+  const handleTrashFolder = async (folder: CloudFolder) => {
+    if (!profile) return;
+    await cloudClient.updateFolder(folder.id, { deletedAt: new Date().toISOString() });
+    if (currentFolderId === folder.id) setCurrentFolderId(null);
+    await loadWorkspace(profile.id);
+  };
+
+  const handleTrashFile = async (file: CloudFile) => {
+    if (!profile) return;
+    await cloudClient.updateFile(file.id, { deletedAt: new Date().toISOString() });
+    await loadWorkspace(profile.id);
+  };
+
+  const handleRestoreFolder = async (folder: CloudFolder) => {
+    if (!profile) return;
+    await cloudClient.updateFolder(folder.id, { deletedAt: null });
+    await loadWorkspace(profile.id);
+  };
+
+  const handleRestoreFile = async (file: CloudFile) => {
+    if (!profile) return;
+    await cloudClient.updateFile(file.id, { deletedAt: null });
+    await loadWorkspace(profile.id);
+  };
+
+  const handleDeleteFolderPermanently = async (folder: CloudFolder) => {
+    if (!profile) return;
+    await cloudClient.deleteFolderPermanently(folder.id);
+    await loadWorkspace(profile.id);
+  };
+
+  const handleDeleteFilePermanently = async (file: CloudFile) => {
+    if (!profile) return;
+    await cloudClient.deleteFilePermanently(file);
+    await loadWorkspace(profile.id);
+  };
+
+  const handleEmptyBin = async () => {
+    if (!profile) return;
+    const trashed = files.filter((f) => f.deletedAt !== null);
+    await cloudClient.emptyRecycleBin(profile.id, trashed);
+    await loadWorkspace(profile.id);
+  };
+
+  const handleShareFolder = async (folder: CloudFolder) => {
+    if (!profile) return;
+    const share = await cloudClient.createShareLink(profile.id, { folderId: folder.id });
+    setShareModalData({ share, name: folder.name });
+    await loadWorkspace(profile.id);
+  };
+
+  const handleShareFile = async (file: CloudFile) => {
+    if (!profile) return;
+    const share = await cloudClient.createShareLink(profile.id, { fileId: file.id });
+    setShareModalData({ share, name: file.name });
+    await loadWorkspace(profile.id);
+  };
+
+  const handleDownloadFile = async (file: CloudFile) => {
+    try {
+      await cloudClient.downloadFile(file);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Download failed');
+    }
+  };
+
+  const handleToggleViewMode = async (next: ViewMode) => {
+    setViewMode(next);
+    if (profile) {
+      try {
+        const updated = await cloudClient.updateProfile(profile.id, { defaultView: next });
+        setProfile(updated);
+      } catch {
+        // local UI view already updated
+      }
+    }
+  };
+
+  // Public share route (?share=...)
+  if (shareToken) {
+    return (
+      <PublicShareView
+        token={shareToken}
+        onBackToApp={() => {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('share');
+          window.history.replaceState({}, '', url.toString());
+          setShareToken(null);
+        }}
+      />
+    );
+  }
+
+  if (booting) {
+    return (
+      <div className="h-screen bg-[#141414] flex items-center justify-center">
+        <div className="flex items-center gap-3 text-[#D4D4D4] text-[14px]">
+          <span className="w-7 h-7 rounded-full bg-[#D91B23] flex items-center justify-center text-white font-bold text-[14px]">
+            K
+          </span>
+          <span>Loading Kadam Cloud...</span>
+        </div>
+      </div>
+    );
+  }
+
+  // Protected Route Guard: require Supabase sign-in
+  if (!profile) {
+    return <AuthScreen onAuthenticated={handleAuthenticated} publicConfig={publicConfig} />;
+  }
+
+  return (
+    <div className="h-screen w-screen overflow-hidden flex bg-[#141414] text-[#F3F3F3]">
+      {activePage === 'home' && (
+        <DashboardProfileSidebar
+          profile={profile}
+          files={files}
+          folders={folders}
+          shares={shares}
+          albums={albums}
+          playlists={playlists}
+          usedBytes={usedBytes}
+          onNavigate={setActivePage}
+        />
+      )}
+      {activePage === 'settings' && (
+        <SettingsSidebar
+          activeSection={settingsSection}
+          onSelectSection={setSettingsSection}
+          onBack={() => setActivePage('drive')}
+        />
+      )}
+      <Sidebar
+        activePage={activePage}
+        onNavigate={(page) => {
+          setActivePage(page);
+          if (page !== 'drive') setCurrentFolderId(null);
+        }}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        profile={profile}
+        usedBytes={usedBytes}
+        onOpenUpgrade={() => setUpgradeOpen(true)}
+        hideDesktop={activePage === 'home' || activePage === 'settings'}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0 h-full bg-[#141414]">
+        <TopHeader
+          activePage={activePage}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          scopeActive={scopeActive}
+          onToggleScope={() => setScopeActive((v) => !v)}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onNavigate={setActivePage}
+          activeRightPanel={activeRightPanel}
+          onToggleRightPanel={(panel) =>
+            setActiveRightPanel((prev) => (prev === panel ? null : panel))
+          }
+          profile={profile}
+          usedBytes={usedBytes}
+          notifications={notifications}
+          onOpenUpgrade={() => setUpgradeOpen(true)}
+          onRefreshWorkspace={async () => {
+            await Promise.all([refreshProfile(), loadWorkspace(profile.id)]);
+          }}
+          onOpenNotificationSettings={() => {
+            setSettingsSection('notifications');
+            setActivePage('settings');
+          }}
+          onSignOut={handleSignOut}
+        />
+
+        {errorBanner && (
+          <div className="mx-4 md:mx-6 mb-2 px-4 py-2.5 rounded-[4px] bg-[#D91B23]/15 border border-[#D91B23]/40 text-[#FCA5A5] text-[13px] flex items-center justify-between gap-3">
+            <span>{errorBanner}</span>
+            <button
+              type="button"
+              onClick={() => setErrorBanner(null)}
+              className="text-white/80 hover:text-white text-xs font-medium"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        <div className="flex-1 flex min-w-0 min-h-0">
+          <div className="flex-1 flex flex-col min-w-0 min-h-0">
+
+        {activePage === 'home' && (
+          <HomeDashboardView
+            profile={profile}
+            folders={folders}
+            files={files}
+            shares={shares}
+            albums={albums}
+            playlists={playlists}
+            usedBytes={usedBytes}
+            onNavigate={setActivePage}
+            onOpenUpgrade={() => setUpgradeOpen(true)}
+          />
+        )}
+
+        {(activePage === 'drive' || activePage === 'recents' || activePage === 'favourites') && (
+          <DriveView
+            title={
+              activePage === 'drive'
+                ? 'Cloud drive'
+                : activePage === 'recents'
+                  ? 'Recents'
+                  : 'Favourites'
+            }
+            mode={activePage}
+            folders={folders}
+            files={files}
+            currentFolderId={currentFolderId}
+            onOpenFolder={setCurrentFolderId}
+            searchQuery={searchQuery}
+            scopeActive={scopeActive}
+            viewMode={viewMode}
+            onChangeViewMode={handleToggleViewMode}
+            loading={workspaceLoading}
+            onUploadFiles={handleUploadFiles}
+            onOpenNewFolder={() => setNewFolderOpen(true)}
+            onToggleFolderFavorite={handleToggleFolderFavorite}
+            onToggleFileFavorite={handleToggleFileFavorite}
+            onRenameFolder={(folder) =>
+              setRenameTarget({ kind: 'folder', id: folder.id, name: folder.name })
+            }
+            onRenameFile={(file) =>
+              setRenameTarget({ kind: 'file', id: file.id, name: file.name })
+            }
+            onTrashFolder={handleTrashFolder}
+            onTrashFile={handleTrashFile}
+            onShareFolder={handleShareFolder}
+            onShareFile={handleShareFile}
+            onPreviewFile={setPreviewFile}
+            onDownloadFile={handleDownloadFile}
+            onAddToAlbum={(file) => setCollectionPickerTarget({ kind: 'album', file })}
+            onAddToPlaylist={(file) => setCollectionPickerTarget({ kind: 'playlist', file })}
+          />
+        )}
+
+        {(activePage === 'photos' || activePage === 'videos') && (
+          <MediaView
+            kind={activePage}
+            files={files}
+            searchQuery={searchQuery}
+            viewMode={viewMode === 'list' ? 'grid' : 'list'}
+            onChangeViewMode={(m) => handleToggleViewMode(m)}
+            onUploadFiles={handleUploadFiles}
+            onPreviewFile={setPreviewFile}
+            onDownloadFile={handleDownloadFile}
+            onShareFile={handleShareFile}
+            onToggleFavorite={handleToggleFileFavorite}
+            onTrashFile={handleTrashFile}
+            onAddToCollection={(file) =>
+              setCollectionPickerTarget({
+                kind: activePage === 'photos' ? 'album' : 'playlist',
+                file,
+              })
+            }
+          />
+        )}
+
+        {(activePage === 'albums' || activePage === 'playlists') && (
+          <CollectionsView
+            kind={activePage}
+            albums={albums}
+            playlists={playlists}
+            files={files}
+            searchQuery={searchQuery}
+            onCreateAlbum={async (name, description) => {
+              await cloudClient.createAlbum(profile.id, name, description);
+              await loadWorkspace(profile.id);
+            }}
+            onDeleteAlbum={async (id) => {
+              await cloudClient.deleteAlbum(id);
+              await loadWorkspace(profile.id);
+            }}
+            onAddAlbumItem={async (albumId, fileId) => {
+              await cloudClient.addItemToAlbum(profile.id, albumId, fileId);
+              await loadWorkspace(profile.id);
+            }}
+            onRemoveAlbumItem={async (albumId, fileId) => {
+              await cloudClient.removeItemFromAlbum(albumId, fileId);
+              await loadWorkspace(profile.id);
+            }}
+            onCreatePlaylist={async (name, description) => {
+              await cloudClient.createPlaylist(profile.id, name, description);
+              await loadWorkspace(profile.id);
+            }}
+            onDeletePlaylist={async (id) => {
+              await cloudClient.deletePlaylist(id);
+              await loadWorkspace(profile.id);
+            }}
+            onAddPlaylistItem={async (playlistId, fileId) => {
+              await cloudClient.addItemToPlaylist(profile.id, playlistId, fileId);
+              await loadWorkspace(profile.id);
+            }}
+            onRemovePlaylistItem={async (playlistId, fileId) => {
+              await cloudClient.removeItemFromPlaylist(playlistId, fileId);
+              await loadWorkspace(profile.id);
+            }}
+            onPreviewFile={setPreviewFile}
+          />
+        )}
+
+        {activePage === 'shared' && (
+          <SharedFilesView
+            shares={shares}
+            files={files}
+            folders={folders}
+            searchQuery={searchQuery}
+            onTogglePublic={async (share) => {
+              await cloudClient.updateShareLink(share.id, { isPublic: !share.isPublic });
+              await loadWorkspace(profile.id);
+            }}
+            onRevokeShare={async (id) => {
+              await cloudClient.deleteShareLink(id);
+              await loadWorkspace(profile.id);
+            }}
+          />
+        )}
+
+        {activePage === 'bin' && (
+          <RecycleBinView
+            folders={folders}
+            files={files}
+            searchQuery={searchQuery}
+            onRestoreFolder={handleRestoreFolder}
+            onRestoreFile={handleRestoreFile}
+            onDeleteFolderPermanently={handleDeleteFolderPermanently}
+            onDeleteFilePermanently={handleDeleteFilePermanently}
+            onEmptyBin={handleEmptyBin}
+          />
+        )}
+
+        {activePage === 'profile' && (
+          <ProfileView
+            profile={profile}
+            usedBytes={usedBytes}
+            fileCount={files.filter((f) => !f.deletedAt).length}
+            folderCount={folders.filter((f) => !f.deletedAt).length}
+            onProfileUpdated={setProfile}
+          />
+        )}
+
+        {activePage === 'settings' && (
+          <SettingsView
+            profile={profile}
+            files={files}
+            folders={folders}
+            shares={shares}
+            usedBytes={usedBytes}
+            storageBucket={publicConfig.storageBucket}
+            activeSection={settingsSection}
+            onSelectSection={setSettingsSection}
+            onBackToDrive={() => setActivePage('drive')}
+            onNavigate={setActivePage}
+            onOpenUpgrade={() => setUpgradeOpen(true)}
+            onProfileUpdated={(updated) => {
+              setProfile(updated);
+              setViewMode(updated.defaultView);
+              setAppDateFormatMode(updated.preferences?.dateFormat || 'locale');
+            }}
+            onSignOut={handleSignOut}
+          />
+        )}
+          </div>
+          <RightPanel
+            panel={activeRightPanel}
+            profile={profile}
+            notifications={notifications}
+            onClose={() => setActiveRightPanel(null)}
+            onNavigate={setActivePage}
+            onProfileUpdated={setProfile}
+          />
+        </div>
+      </div>
+
+      {/* Upload Progress Toast */}
+      {uploadProgress && (
+        <div className="fixed bottom-5 right-5 z-50 w-72 bg-[#1E1E1E] border border-[#383838] rounded-[6px] p-4 shadow-2xl">
+          <div className="flex items-center justify-between text-[13px] mb-2">
+            <span className="font-semibold text-white">Uploading files...</span>
+            <span className="text-[#A3A3A3] tabular-nums">
+              {uploadProgress.done} / {uploadProgress.total}
+            </span>
+          </div>
+          <div className="w-full h-1.5 bg-[#323232] rounded-full overflow-hidden">
+            <div
+              className="h-full bg-white transition-all duration-200"
+              style={{
+                width: `${Math.max(12, (uploadProgress.done / uploadProgress.total) * 100)}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Modals */}
+      <NewFolderModal
+        open={newFolderOpen}
+        onClose={() => setNewFolderOpen(false)}
+        onSubmit={handleCreateFolder}
+      />
+
+      <RenameModal
+        initialName={renameTarget?.name ?? null}
+        label={renameTarget?.kind || 'item'}
+        onClose={() => setRenameTarget(null)}
+        onSubmit={handleRenameSubmit}
+      />
+
+      <ShareModal
+        share={shareModalData?.share || null}
+        itemName={shareModalData?.name || ''}
+        onClose={() => setShareModalData(null)}
+      />
+
+      <FilePreviewModal
+        file={previewFile}
+        onClose={() => setPreviewFile(null)}
+        onDownload={handleDownloadFile}
+      />
+
+      <CollectionPickerModal
+        target={collectionPickerTarget}
+        albums={albums}
+        playlists={playlists}
+        onClose={() => setCollectionPickerTarget(null)}
+        onSelectAlbum={async (albumId, fileId) => {
+          await cloudClient.addItemToAlbum(profile.id, albumId, fileId);
+          await loadWorkspace(profile.id);
+        }}
+        onSelectPlaylist={async (playlistId, fileId) => {
+          await cloudClient.addItemToPlaylist(profile.id, playlistId, fileId);
+          await loadWorkspace(profile.id);
+        }}
+      />
+
+      <UpgradeModal
+        open={upgradeOpen}
+        profile={profile}
+        onClose={() => setUpgradeOpen(false)}
+        onSelectPlan={async (planName) => {
+          const updated = await cloudClient.updateProfile(profile.id, { planName });
+          setProfile(updated);
+        }}
+      />
+    </div>
+  );
+}

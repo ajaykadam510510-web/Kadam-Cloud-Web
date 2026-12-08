@@ -1,0 +1,262 @@
+import {
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  Clock,
+  Cloud,
+  FolderHeart,
+  Heart,
+  Home,
+  Image as ImageIcon,
+  ListMusic,
+  Rocket,
+  Share2,
+  Trash2,
+  Video,
+  X,
+} from 'lucide-react';
+import { AppPage, UserProfile } from '../types/cloud';
+import { formatBytes } from '../lib/format';
+
+interface SidebarProps {
+  activePage: AppPage;
+  onNavigate: (page: AppPage) => void;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+  profile: UserProfile;
+  usedBytes: number;
+  onOpenUpgrade: () => void;
+  hideDesktop?: boolean;
+}
+
+interface NavItem {
+  id: AppPage;
+  label: string;
+  icon: typeof Cloud;
+  hasChevron?: boolean;
+}
+
+const PRIMARY_NAV: NavItem[] = [
+  { id: 'home', label: 'Home', icon: Home },
+  { id: 'drive', label: 'Cloud drive', icon: Cloud, hasChevron: true },
+  { id: 'photos', label: 'Photos', icon: ImageIcon },
+  { id: 'videos', label: 'Videos', icon: Video },
+  { id: 'albums', label: 'Albums', icon: FolderHeart },
+  { id: 'playlists', label: 'Playlists', icon: ListMusic },
+  { id: 'shared', label: 'Shared files', icon: Share2 },
+];
+
+const SECONDARY_NAV: NavItem[] = [
+  { id: 'recents', label: 'Recents', icon: Clock },
+  { id: 'favourites', label: 'Favourites', icon: Heart },
+  { id: 'bin', label: 'Recycle bin', icon: Trash2 },
+];
+
+export function Sidebar({
+  activePage,
+  onNavigate,
+  collapsed,
+  onToggleCollapse,
+  mobileOpen,
+  onCloseMobile,
+  profile,
+  usedBytes,
+  onOpenUpgrade,
+  hideDesktop = false,
+}: SidebarProps) {
+  const limitBytes = profile.storageLimitBytes || 20 * 1024 * 1024 * 1024;
+  const pct = Math.min(100, Math.max(0, (usedBytes / limitBytes) * 100));
+
+  const handleSelect = (page: AppPage) => {
+    onNavigate(page);
+    onCloseMobile();
+  };
+
+  const sidebarContent = (isMobile: boolean) => (
+    <aside
+      className={`relative flex flex-col h-full bg-[#1E1E1E] border-r border-[#2A2A2A] select-none transition-all duration-200 ${
+        !isMobile && collapsed ? 'w-[72px]' : 'w-[244px]'
+      }`}
+    >
+      {/* Brand Row */}
+      <div className="h-[60px] px-4 flex items-center justify-between shrink-0">
+        <button
+          type="button"
+          onClick={() => handleSelect('drive')}
+          className="flex items-center gap-2.5 min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D91B23] rounded"
+        >
+          <span className="w-7 h-7 rounded-full bg-[#D91B23] flex items-center justify-center text-white font-bold text-[15px] shrink-0">
+            K
+          </span>
+          {(isMobile || !collapsed) && (
+            <span className="text-[16px] font-bold text-white tracking-tight whitespace-nowrap truncate">
+              Kadam Cloud
+            </span>
+          )}
+        </button>
+
+        {isMobile ? (
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="Close navigation"
+            className="p-1.5 text-[#A3A3A3] hover:text-white rounded hover:bg-[#2A2A2A] transition-colors"
+          >
+            <X size={18} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="p-1.5 text-[#A3A3A3] hover:text-white rounded hover:bg-[#2A2A2A] transition-colors shrink-0"
+          >
+            {collapsed ? <ChevronsRight size={17} /> : <ChevronsLeft size={17} />}
+          </button>
+        )}
+      </div>
+
+      {/* Navigation Lists */}
+      <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto py-1">
+        <ul className="space-y-0.5">
+          {PRIMARY_NAV.map((item) => {
+            const Icon = item.icon;
+            const active = activePage === item.id;
+            return (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  onClick={() => handleSelect(item.id)}
+                  title={collapsed && !isMobile ? item.label : undefined}
+                  className={`relative w-full h-[40px] px-4 flex items-center gap-3 text-[13.5px] transition-colors ${
+                    active
+                      ? 'bg-[#2B2B2B] text-white font-medium'
+                      : 'text-[#DFDFDF] hover:bg-[#262626] hover:text-white font-normal'
+                  }`}
+                >
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-0 top-0 bottom-0 w-[3px] bg-[#D91B23]"
+                    />
+                  )}
+                  {item.hasChevron && (isMobile || !collapsed) ? (
+                    <ChevronRight size={13} className="text-[#A3A3A3] -ml-1.5 -mr-1.5 shrink-0" />
+                  ) : null}
+                  <Icon
+                    size={18}
+                    className={`shrink-0 ${active ? 'text-white' : 'text-[#C8C8C8]'}`}
+                  />
+                  {(isMobile || !collapsed) && (
+                    <span className="truncate whitespace-nowrap">{item.label}</span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+
+        <ul className="space-y-0.5 mt-5 pt-2">
+          {SECONDARY_NAV.map((item) => {
+            const Icon = item.icon;
+            const active = activePage === item.id;
+            return (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  onClick={() => handleSelect(item.id)}
+                  title={collapsed && !isMobile ? item.label : undefined}
+                  className={`relative w-full h-[40px] px-4 flex items-center gap-3 text-[13.5px] transition-colors ${
+                    active
+                      ? 'bg-[#2B2B2B] text-white font-medium'
+                      : 'text-[#DFDFDF] hover:bg-[#262626] hover:text-white font-normal'
+                  }`}
+                >
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-0 top-0 bottom-0 w-[3px] bg-[#D91B23]"
+                    />
+                  )}
+                  <Icon
+                    size={18}
+                    className={`shrink-0 ${active ? 'text-white' : 'text-[#C8C8C8]'}`}
+                  />
+                  {(isMobile || !collapsed) && (
+                    <span className="truncate whitespace-nowrap">{item.label}</span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </nav>
+
+      {/* Subtle vertical handle indicator on right border like reference */}
+      {!isMobile && (
+        <div
+          aria-hidden="true"
+          className="hidden lg:flex items-center justify-center absolute -right-[5px] top-1/2 -translate-y-1/2 w-[9px] h-5 text-[#666666] pointer-events-none select-none text-[10px] tracking-tighter"
+        >
+          ||
+        </div>
+      )}
+
+      {/* Storage Quota & Upgrade Footer */}
+      {(isMobile || !collapsed) && (
+        <div className="px-4 pt-3 pb-4 shrink-0">
+          <div className="flex items-center justify-between text-[12px] mb-1.5 gap-2">
+            <span className="text-[#A3A3A3] truncate">{profile.planName || 'Free'}</span>
+            <span className="text-[#D4D4D4] tabular-nums whitespace-nowrap">
+              {formatBytes(usedBytes)} of {formatBytes(limitBytes)} used
+            </span>
+          </div>
+          <div className="w-full h-[4px] bg-[#3A3A3A] rounded-full overflow-hidden mb-3.5">
+            <div
+              className="h-full bg-white rounded-full transition-all duration-300"
+              style={{ width: `${Math.max(usedBytes > 0 ? 2 : 0, pct)}%` }}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={onOpenUpgrade}
+            className="w-full py-[7px] rounded-[4px] border border-[#808080] bg-[#191919] hover:bg-[#2A2A2A] text-white text-[13.5px] font-semibold transition-colors whitespace-nowrap"
+          >
+            Upgrade
+          </button>
+          <button
+            type="button"
+            onClick={onOpenUpgrade}
+            className="w-full mt-3 flex items-center justify-center gap-2 text-[#4A90E2] hover:text-[#66A3EA] text-[13px] font-medium transition-colors whitespace-nowrap"
+          >
+            <Rocket size={15} />
+            <span>Unlock bonus storage</span>
+          </button>
+        </div>
+      )}
+    </aside>
+  );
+
+  return (
+    <>
+      {/* Desktop persistent sidebar */}
+      {!hideDesktop && (
+        <div className="hidden md:flex h-full shrink-0">{sidebarContent(false)}</div>
+      )}
+
+      {/* Mobile slide-over drawer */}
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 flex md:hidden">
+          <div
+            className="fixed inset-0 bg-black/70"
+            onClick={onCloseMobile}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 h-full">{sidebarContent(true)}</div>
+        </div>
+      )}
+    </>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Kadam Cloud",
+  "description": "Personal cloud storage for files, folders, photos, videos, albums, playlists, and secure shared links.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
