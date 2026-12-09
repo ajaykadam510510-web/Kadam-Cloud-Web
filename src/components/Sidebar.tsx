@@ -29,10 +29,31 @@ interface SidebarProps {
   hideDesktop?: boolean;
 }
 
+function ObjectStorageIcon({ size = 18, className = '' }: { size?: number; className?: string }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M12.6 3.6 19.6 10.6a2 2 0 0 1 0 2.8l-6.2 6.2a2 2 0 0 1-2.8 0l-7-7V5.6a2 2 0 0 1 2-2h7z" />
+      <circle cx="8.5" cy="8.5" r="1" fill="currentColor" stroke="none" />
+      <path d="M3 3l18 18" />
+    </svg>
+  );
+}
+
 interface NavItem {
   id: AppPage;
   label: string;
-  icon: typeof Cloud;
+  icon: typeof Cloud | typeof ObjectStorageIcon;
   hasChevron?: boolean;
 }
 
@@ -41,6 +62,7 @@ const PRIMARY_NAV: NavItem[] = [
   { id: 'media', label: 'Media', icon: ImageIcon },
   { id: 'shared', label: 'Shared items', icon: FolderSymlink },
   { id: 'devices', label: 'Device centre', icon: MonitorSmartphone },
+  { id: 'object-storage', label: 'Object storage', icon: ObjectStorageIcon },
 ];
 
 const SECONDARY_NAV: NavItem[] = [
@@ -75,8 +97,8 @@ export function Sidebar({
     const isCollapsedDesktop = !isMobile && collapsed;
     return (
       <aside
-        className={`relative flex flex-col h-full bg-[#1E1E1E] border-r border-[#2A2A2A] select-none transition-all duration-200 ${
-          isCollapsedDesktop ? 'w-[60px]' : 'w-[244px]'
+        className={`relative flex flex-col h-full bg-[#222324] border-r border-[#2E2E2E] select-none transition-all duration-200 ${
+          isCollapsedDesktop ? 'w-[60px]' : 'w-[244px] lg:w-[260px] min-[1600px]:w-[443px]'
         }`}
       >
         {/* Brand Row */}
@@ -153,12 +175,12 @@ export function Sidebar({
                     type="button"
                     onClick={() => handleSelect(item.id)}
                     title={isCollapsedDesktop ? item.label : undefined}
-                    className={`relative w-full h-[40px] flex items-center text-[13.5px] transition-colors ${
+                    className={`relative w-full h-[42px] flex items-center text-[13.5px] transition-colors ${
                       isCollapsedDesktop ? 'justify-center px-0' : 'px-4 gap-3'
                     } ${
                       active
-                        ? 'bg-[#2B2B2B] text-white font-medium'
-                        : 'text-[#DFDFDF] hover:bg-[#262626] hover:text-white font-normal'
+                        ? 'bg-[#2C2D2E] text-white font-medium'
+                        : 'text-[#DFDFDF] hover:bg-[#2A2B2C] hover:text-white font-normal'
                     }`}
                   >
                     {active && (
@@ -261,7 +283,7 @@ export function Sidebar({
             <button
               type="button"
               onClick={onOpenUpgrade}
-              className="w-full py-[7px] rounded-[4px] border border-[#808080] bg-[#191919] hover:bg-[#2A2A2A] text-white text-[13.5px] font-semibold transition-colors whitespace-nowrap"
+              className="w-full h-[38px] rounded-[6px] border border-[#9E9E9E] bg-[#18191A] hover:bg-[#2A2B2D] text-white text-[13.5px] font-semibold transition-colors whitespace-nowrap"
             >
               Upgrade
             </button>

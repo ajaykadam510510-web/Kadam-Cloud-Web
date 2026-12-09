@@ -65,6 +65,7 @@ const PAGE_SCOPE_LABELS: Record<AppPage, string> = {
   playlists: 'Playlists',
   shared: 'Shared items',
   devices: 'Device centre',
+  'object-storage': 'Object storage',
   recents: 'Recents',
   favourites: 'Favourites',
   bin: 'Rubbish bin',
@@ -159,7 +160,11 @@ export function TopHeader({
   };
 
   return (
-    <header className="h-[60px] px-4 md:px-6 flex items-center justify-between gap-4 bg-[#141414] shrink-0">
+    <header
+      className={`h-[60px] px-4 md:px-6 flex items-center justify-between gap-4 shrink-0 ${
+        activePage === 'devices' ? 'bg-[#161616]' : 'bg-[#141414]'
+      }`}
+    >
       <div className="flex items-center gap-3 flex-1 min-w-0">
         <button
           type="button"

@@ -8,6 +8,7 @@ export type AppPage =
   | 'playlists'
   | 'shared'
   | 'devices'
+  | 'object-storage'
   | 'recents'
   | 'favourites'
   | 'bin'

@@ -56,7 +56,7 @@ import {
 } from '../lib/trashUtils';
 
 type StatusFilter = 'all' | 'active' | 'attention' | 'disconnected';
-type DeviceSortField = 'name' | 'contains' | 'size' | 'lastSync';
+type DeviceSortField = 'name' | 'contains' | 'size';
 type DetailSortField = 'name' | 'label' | 'type' | 'size' | 'createdAt' | 'updatedAt';
 type DateAddedFilter = 'all' | 'today' | '7d' | '30d' | '90d' | 'year';
 type DetailTab = 'folders' | 'sync' | 'history';
@@ -141,6 +141,73 @@ function getPlatformIcon(platform: CloudDeviceEntry['platform']) {
   if (platform === 'desktop') return Laptop;
   if (platform === 'tablet') return Tablet;
   return Smartphone;
+}
+
+function BackupButtonIcon() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <ellipse cx="10.5" cy="5.5" rx="6.5" ry="2.5" />
+      <path d="M4 5.5v5c0 1.38 2.91 2.5 6.5 2.5 1.15 0 2.23-.11 3.17-.31" />
+      <path d="M4 10.5v5c0 1.24 2.34 2.26 5.42 2.46" />
+      <path d="M17 12v7" />
+      <path d="M13.5 15.5h7" />
+    </svg>
+  );
+}
+
+function DeviceRowGraphic({ platform }: { platform: CloudDeviceEntry['platform'] }) {
+  if (platform === 'desktop') {
+    return (
+      <div className="w-8 h-9 flex items-center justify-center shrink-0">
+        <Laptop size={24} className="text-[#BDBDBD]" strokeWidth={1.75} />
+      </div>
+    );
+  }
+  if (platform === 'tablet') {
+    return (
+      <div className="w-8 h-9 flex items-center justify-center shrink-0">
+        <Tablet size={24} className="text-[#BDBDBD]" strokeWidth={1.75} />
+      </div>
+    );
+  }
+  return (
+    <div className="w-8 h-9 flex items-center justify-center shrink-0">
+      <svg
+        width="22"
+        height="32"
+        viewBox="0 0 22 32"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        aria-hidden="true"
+      >
+        <rect x="2" y="1" width="18" height="30" rx="2.5" fill="#BDBDBD" />
+        <rect x="4" y="4.5" width="14" height="22" rx="1" fill="#232426" />
+        <circle cx="11" cy="28.75" r="0.9" fill="#232426" />
+        {platform === 'android' ? (
+          <g fill="#BDBDBD">
+            <path d="M8.1 11.4l-.8-1.2a.28.28 0 01.47-.3l.83 1.23a4.2 4.2 0 014.8 0l.83-1.23a.28.28 0 11.47.3l-.8 1.2c1 .68 1.65 1.73 1.73 2.9H6.37c.08-1.17.73-2.22 1.73-2.9zm1.35 1.4a.42.42 0 100-.84.42.42 0 000 .84zm3.1 0a.42.42 0 100-.84.42.42 0 000 .84z" />
+            <rect x="6.5" y="14.9" width="9" height="6.1" rx="1.1" />
+            <rect x="4.9" y="14.9" width="1.15" height="4.2" rx="0.57" />
+            <rect x="15.95" y="14.9" width="1.15" height="4.2" rx="0.57" />
+            <rect x="8.3" y="20.6" width="1.35" height="2.4" rx="0.65" />
+            <rect x="12.35" y="20.6" width="1.35" height="2.4" rx="0.65" />
+          </g>
+        ) : (
+          <circle cx="11" cy="15.5" r="3" stroke="#BDBDBD" strokeWidth="1.2" />
+        )}
+      </svg>
+    </div>
+  );
 }
 
 function getDeviceFolderIds(device: CloudDeviceEntry): string[] {
@@ -632,11 +699,6 @@ export function DeviceCentreView({
       if (sortField === 'size') {
         return (a.totalBytes - b.totalBytes) * dir;
       }
-      if (sortField === 'lastSync') {
-        return (
-          (new Date(a.lastActivityAt).getTime() - new Date(b.lastActivityAt).getTime()) * dir
-        );
-      }
       return a.device.name.localeCompare(b.device.name) * dir;
     });
     return list;
@@ -1121,27 +1183,9 @@ export function DeviceCentreView({
     }
   };
 
-  const handleQuickConnectFolder = async (folder: CloudFolder) => {
-    const displayName = getDisplayFolderName(folder);
-    const now = new Date().toISOString();
-    const entry: CloudDeviceEntry = {
-      id: crypto.randomUUID(),
-      name: displayName,
-      platform: inferDevicePlatform(displayName),
-      kind: 'backup',
-      folderId: folder.id,
-      folderIds: [folder.id],
-      status: 'active',
-      lastSeenAt: now,
-      createdAt: now,
-      updatedAt: now,
-    };
-    await onSaveDevices([entry, ...devices]);
-  };
-
   const statusPillClass =
     statusFilter === 'active'
-      ? 'bg-[#0F4C3A] hover:bg-[#145C47] text-[#A7F3D0]'
+      ? 'bg-[#0F4C3A] hover:bg-[#145C47] text-[#D1FAE5]'
       : statusFilter === 'attention'
         ? 'bg-[#4C1D1D] hover:bg-[#5E2424] text-[#FCA5A5]'
         : 'bg-[#262626] hover:bg-[#323232] text-[#E5E5E5]';
@@ -1396,6 +1440,19 @@ export function DeviceCentreView({
                             {label}
                           </button>
                         ))}
+                      </div>
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onOpenModal(null);
+                            setPairingOpen(true);
+                          }}
+                          className="text-[12px] text-[#4A90E2] hover:text-[#66A3EA] inline-flex items-center gap-1.5 font-medium"
+                        >
+                          <QrCode size={13} />
+                          <span>Pair Android device via QR code instead</span>
+                        </button>
                       </div>
                     </div>
                   )}
@@ -2683,7 +2740,7 @@ export function DeviceCentreView({
 
   // ==================== MAIN DEVICE CENTRE LIST VIEW ====================
   return (
-    <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-6 relative">
+    <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-6 relative bg-[#161616]">
       <input
         ref={uploadInputRef}
         type="file"
@@ -2698,7 +2755,7 @@ export function DeviceCentreView({
         }}
       />
 
-      {/* Action Buttons matching screenshot + Connect Android device */}
+      {/* Action Buttons matching MEGA Device Centre reference */}
       {!toolbarCollapsed && (
         <div className="flex items-center gap-3 mb-4 flex-wrap">
           <button
@@ -2706,36 +2763,28 @@ export function DeviceCentreView({
             onClick={() => onOpenModal('backup')}
             className="h-[38px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
           >
-            <HardDriveUpload size={16} strokeWidth={2.1} />
+            <BackupButtonIcon />
             <span>Add backup</span>
           </button>
           <button
             type="button"
             onClick={() => onOpenModal('sync')}
-            className="h-[38px] px-4 rounded-[4px] bg-[#262626] hover:bg-[#333333] text-white font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+            className="h-[38px] px-4 rounded-[4px] bg-[#2A2B2C] hover:bg-[#363739] text-white font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
           >
-            <RefreshCw size={15} strokeWidth={2} />
+            <RefreshCw size={16} strokeWidth={2} />
             <span>Add sync</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setPairingOpen(true)}
-            className="h-[38px] px-4 rounded-[4px] bg-[#141414] hover:bg-[#242424] border border-[#424242] text-white font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
-          >
-            <QrCode size={15} strokeWidth={2} />
-            <span>Connect device</span>
           </button>
         </div>
       )}
 
       {/* Heading */}
-      <h1 className="text-[15.5px] font-bold text-white mb-3">Device centre</h1>
+      <h1 className="text-[15px] font-bold text-white mb-3.5">Device centre</h1>
 
       {/* Filter Pill OR Selection Bar + Collapse Toggle Row */}
       <div className="flex items-center justify-between gap-3 pb-3 min-h-[42px]">
         {selectedItems.length > 0 ? (
           <div className="flex items-center gap-1.5 flex-wrap">
-            <div className="h-[30px] pl-3 pr-2 rounded-full bg-[#7A1B22] text-white text-[12.5px] font-semibold inline-flex items-center gap-2 tabular-nums whitespace-nowrap">
+            <div className="h-[28px] pl-3 pr-2 rounded-full bg-[#6E1A1E] text-white text-[12.5px] font-semibold inline-flex items-center gap-2 tabular-nums whitespace-nowrap">
               <span>
                 {selectedItems.length} selected · {formatBytes(selectedTotalBytes)}
               </span>
@@ -2750,7 +2799,7 @@ export function DeviceCentreView({
               </button>
             </div>
 
-            <div className="w-px h-5 bg-[#2E2E2E] mx-1.5" />
+            <div className="w-px h-5 bg-[#303030] mx-2" />
 
             {primarySelected && (
               <button
@@ -2819,7 +2868,7 @@ export function DeviceCentreView({
           onClick={onToggleToolbarCollapsed}
           title={toolbarCollapsed ? 'Show Add backup and Add sync' : 'Collapse toolbar'}
           aria-label={toolbarCollapsed ? 'Expand toolbar' : 'Collapse toolbar'}
-          className="p-1.5 rounded text-[#B3B3B3] hover:text-white hover:bg-[#242424] transition-colors shrink-0"
+          className="p-1.5 rounded text-[#C8C8C8] hover:text-white hover:bg-[#242424] transition-colors shrink-0"
         >
           {toolbarCollapsed ? <ChevronsDown size={16} /> : <ChevronsUp size={16} />}
         </button>
@@ -2827,133 +2876,69 @@ export function DeviceCentreView({
 
       {/* Main Content + Optional Info Drawer */}
       <div className="flex-1 flex min-h-0 gap-4">
-        <div className="flex-1 overflow-y-auto border-t border-[#262626]">
+        <div className="flex-1 overflow-y-auto border-t border-[#2E2E2E]">
           {visibleDevices.length === 0 ? (
-            <div className="py-16 flex flex-col items-center justify-center text-center px-4">
-              <div className="w-16 h-16 rounded-2xl bg-[#1E1E1E] border border-[#2C2C2C] flex items-center justify-center mb-4 text-[#A3A3A3]">
-                <MonitorSmartphone size={30} strokeWidth={1.6} />
-              </div>
-              <p className="text-[16px] font-bold text-white">
-                {combinedDevices.length === 0 ? 'No devices connected' : 'No matching devices'}
+            <div className="py-12 px-3 text-left">
+              <p className="text-[14px] font-medium text-[#D4D4D4]">
+                {combinedDevices.length === 0 ? 'No active devices' : 'No matching devices'}
               </p>
-              <p className="text-[13px] text-[#8E8E8E] mt-1 max-w-md">
+              <p className="text-[12.5px] text-[#8E8E8E] mt-1">
                 {combinedDevices.length === 0
-                  ? 'Connect your Android device to configure backups and synchronize files with Kadam Cloud.'
-                  : 'Try changing the Device status filter or clearing your search query.'}
+                  ? 'Use Add backup or Add sync above to configure a device.'
+                  : 'Adjust the Device status filter or clear your search query.'}
               </p>
-              {combinedDevices.length === 0 && (
-                <>
-                  <div className="flex items-center gap-3 mt-5 flex-wrap justify-center">
-                    <button
-                      type="button"
-                      onClick={() => setPairingOpen(true)}
-                      className="h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13px] inline-flex items-center gap-2"
-                    >
-                      <QrCode size={15} />
-                      <span>Connect Device</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenModal('backup')}
-                      className="h-[36px] px-4 rounded-[4px] bg-[#262626] hover:bg-[#333333] text-white font-semibold text-[13px] inline-flex items-center gap-2"
-                    >
-                      <HardDriveUpload size={15} />
-                      <span>Add Backup</span>
-                    </button>
-                  </div>
-
-                  {activeFolders.filter((f) => f.parentId === null).length > 0 && (
-                    <div className="mt-7 w-full max-w-lg border-t border-[#262626] pt-5">
-                      <p className="text-[12px] text-[#8E8E8E] mb-3">
-                        Or connect an existing Cloud drive folder:
-                      </p>
-                      <div className="flex flex-wrap items-center justify-center gap-2">
-                        {activeFolders
-                          .filter((f) => f.parentId === null)
-                          .slice(0, 8)
-                          .map((folder) => (
-                            <button
-                              key={folder.id}
-                              type="button"
-                              onClick={() => void handleQuickConnectFolder(folder)}
-                              className="h-[32px] px-3 rounded-[4px] bg-[#1F1F1F] hover:bg-[#2A2A2A] border border-[#323232] text-[12.5px] text-[#E5E5E5] inline-flex items-center gap-2 transition-colors"
-                            >
-                              <FolderOpen size={13} className="text-[#A3A3A3]" />
-                              <span>{getDisplayFolderName(folder)}</span>
-                            </button>
-                          ))}
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
             </div>
           ) : (
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="h-[38px] border-b border-[#222222] text-[12px] text-[#8E8E8E]">
+                <tr className="h-[40px] border-b border-[#2B2B2B] text-[12px] text-[#A0A0A0]">
                   <th className="font-medium pr-4 pl-2">
                     <button
                       type="button"
                       onClick={() => toggleSort('name')}
-                      className="inline-flex items-center gap-1.5 hover:text-white transition-colors"
+                      className="inline-flex items-center gap-2 hover:text-white transition-colors"
                     >
                       {sortField === 'name' &&
-                        (sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+                        (sortDir === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />)}
                       <span>Name</span>
                     </button>
                   </th>
-                  <th className="font-medium px-3 w-[220px] hidden sm:table-cell">
+                  <th className="font-medium px-3 w-[220px] md:w-[260px] hidden sm:table-cell">
                     <button
                       type="button"
                       onClick={() => toggleSort('contains')}
                       className="inline-flex items-center gap-1.5 hover:text-white transition-colors"
                     >
                       {sortField === 'contains' &&
-                        (sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+                        (sortDir === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />)}
                       <span>Contains</span>
                     </button>
                   </th>
-                  <th className="font-medium px-3 w-[110px]">
+                  <th className="font-medium px-3 w-[110px] md:w-[130px]">
                     <button
                       type="button"
                       onClick={() => toggleSort('size')}
                       className="inline-flex items-center gap-1.5 hover:text-white transition-colors"
                     >
                       {sortField === 'size' &&
-                        (sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+                        (sortDir === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />)}
                       <span>Size</span>
                     </button>
                   </th>
-                  <th className="font-medium px-3 w-[165px] hidden lg:table-cell">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort('lastSync')}
-                      className="inline-flex items-center gap-1.5 hover:text-white transition-colors"
-                    >
-                      {sortField === 'lastSync' &&
-                        (sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
-                      <span>Last sync</span>
-                    </button>
-                  </th>
-                  <th className="w-11 pr-2" />
+                  <th className="w-12 pr-3" />
                 </tr>
               </thead>
               <tbody>
                 {visibleDevices.map(
                   ({
                     device,
-                    linkedFolder,
-                    linkedFolders,
                     folderUnavailable,
                     subFolderCount,
                     fileCount,
                     totalBytes,
                     effectiveStatus,
                     effectiveNote,
-                    lastActivityAt,
                   }) => {
-                    const Icon = getPlatformIcon(device.platform);
                     const selected = selectedDeviceIds.has(device.id);
                     const menuOpen = menuDeviceId === device.id;
                     const noteOpen = infoNoteDeviceId === device.id;
@@ -2963,17 +2948,15 @@ export function DeviceCentreView({
                         key={device.id}
                         onClick={(e) => handleRowClick(e, device.id)}
                         onDoubleClick={() => setActiveDeviceId(device.id)}
-                        className={`group border-b border-[#1E1E1E] transition-colors cursor-pointer ${
+                        className={`group border-b border-[#242424] transition-colors cursor-pointer ${
                           selected
-                            ? 'bg-[#212121] shadow-[inset_2px_0_0_#D91B23]'
-                            : 'hover:bg-[#1C1C1C]'
+                            ? 'bg-[#212224] shadow-[inset_3px_0_0_#D91B23]'
+                            : 'hover:bg-[#1C1D1E]'
                         }`}
                       >
-                        <td className="py-3 pr-4 pl-2">
+                        <td className="py-3.5 pr-4 pl-2.5">
                           <div className="flex items-center gap-3.5 min-w-0">
-                            <div className="w-9 h-9 rounded-[4px] bg-[#242424] border border-[#323232] flex items-center justify-center text-[#D4D4D4] shrink-0">
-                              <Icon size={18} />
-                            </div>
+                            <DeviceRowGraphic platform={device.platform} />
                             <div className="min-w-0">
                               <p className="text-[13.5px] font-medium text-white truncate">
                                 {device.name}
@@ -2981,7 +2964,7 @@ export function DeviceCentreView({
 
                               {effectiveStatus === 'attention' ? (
                                 <div className="flex items-center gap-1.5 mt-0.5 relative">
-                                  <AlertTriangle size={12} className="text-[#E06C75] shrink-0" />
+                                  <AlertTriangle size={13} className="text-[#E06C75] shrink-0" />
                                   <span className="text-[12px] text-[#E06C75]">
                                     Attention needed
                                   </span>
@@ -2992,9 +2975,9 @@ export function DeviceCentreView({
                                       setInfoNoteDeviceId(noteOpen ? null : device.id);
                                     }}
                                     aria-label="Attention details"
-                                    className="text-[#8E8E8E] hover:text-white"
+                                    className="w-[14px] h-[14px] rounded-full bg-[#BDBDBD] hover:bg-white text-[#161616] text-[9.5px] font-bold inline-flex items-center justify-center leading-none shrink-0"
                                   >
-                                    <Info size={12} />
+                                    i
                                   </button>
                                   {noteOpen && effectiveNote && (
                                     <div
@@ -3027,36 +3010,22 @@ export function DeviceCentreView({
                                         ? 'Disconnected'
                                         : 'Active'}
                                   </span>
-                                  <span>·</span>
-                                  <span>{PLATFORM_LABELS[device.platform]}</span>
-                                  <span>·</span>
-                                  <span>
-                                    {linkedFolders.length > 1
-                                      ? `${linkedFolders.length} folders`
-                                      : linkedFolder
-                                        ? getDisplayFolderName(linkedFolder)
-                                        : 'Cloud drive'}
-                                  </span>
                                 </p>
                               )}
                             </div>
                           </div>
                         </td>
 
-                        <td className="py-3 px-3 text-[13px] text-[#D4D4D4] tabular-nums hidden sm:table-cell">
+                        <td className="py-3.5 px-3 text-[13px] text-[#E5E5E5] tabular-nums hidden sm:table-cell">
                           {subFolderCount} {subFolderCount === 1 ? 'folder' : 'folders'},{' '}
                           {fileCount} {fileCount === 1 ? 'file' : 'files'}
                         </td>
 
-                        <td className="py-3 px-3 text-[13px] text-[#D4D4D4] tabular-nums whitespace-nowrap">
+                        <td className="py-3.5 px-3 text-[13px] text-[#E5E5E5] tabular-nums whitespace-nowrap">
                           {formatBytes(totalBytes)}
                         </td>
 
-                        <td className="py-3 px-3 text-[12.5px] text-[#B3B3B3] tabular-nums whitespace-nowrap hidden lg:table-cell">
-                          {formatDateTime(lastActivityAt)}
-                        </td>
-
-                        <td className="py-3 pr-2 text-right relative">
+                        <td className="py-3.5 pr-3 text-right relative">
                           <div
                             ref={menuOpen ? rowMenuRef : undefined}
                             className="inline-block relative"
@@ -3068,10 +3037,10 @@ export function DeviceCentreView({
                                 setMenuDeviceId(menuOpen ? null : device.id);
                               }}
                               aria-label={`Actions for ${device.name}`}
-                              className={`p-1.5 rounded-[4px] transition-opacity ${
+                              className={`w-7 h-7 rounded-[4px] inline-flex items-center justify-center transition-opacity ${
                                 selected || menuOpen
-                                  ? 'opacity-100 bg-[#2B2B2B] text-white'
-                                  : 'opacity-0 group-hover:opacity-100 focus:opacity-100 text-[#8E8E8E] hover:text-white hover:bg-[#2B2B2B]'
+                                  ? 'opacity-100 bg-[#2C2C2C] text-white'
+                                  : 'opacity-0 group-hover:opacity-100 focus:opacity-100 text-[#8E8E8E] hover:text-white hover:bg-[#2C2C2C]'
                               }`}
                             >
                               <MoreVertical size={15} />

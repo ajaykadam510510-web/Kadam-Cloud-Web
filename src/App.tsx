@@ -1037,6 +1037,15 @@ export default function App() {
           />
         )}
 
+        {activePage === 'object-storage' && (
+          <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-3 pb-6 bg-[#161616]">
+            <h1 className="text-[15.5px] font-bold text-white mb-4">Object storage</h1>
+            <div className="border-t border-[#2E2E2E] pt-10 text-[13px] text-[#8E8E8E]">
+              No object storage buckets configured yet.
+            </div>
+          </div>
+        )}
+
         {activePage === 'bin' && (
           <RecycleBinView
             folders={folders}
