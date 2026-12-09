@@ -656,6 +656,13 @@ export default function App() {
         usedBytes={usedBytes}
         onOpenUpgrade={() => setUpgradeOpen(true)}
         hideDesktop={activePage === 'home' || activePage === 'settings'}
+        folders={folders}
+        currentFolderId={currentFolderId}
+        onSelectFolder={(folderId) => {
+          setCurrentFolderId(folderId);
+          setActivePage('drive');
+          setActiveDeviceScopeName(null);
+        }}
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-full bg-[#141414]">
