@@ -1,9 +1,18 @@
-import { FormEvent, useEffect, useState } from 'react';
-import { Check, Copy, Download, ExternalLink, X } from 'lucide-react';
-import { Album, CloudFile, Playlist, SharedLink, UserProfile } from '../types/cloud';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { Check, Copy, Download, ExternalLink, Folder, HardDrive, Link2, X } from 'lucide-react';
+import { Album, CloudFile, CloudFolder, Playlist, SharedLink, UserProfile } from '../types/cloud';
 import { formatBytes, formatCategoryLabel, formatDateTime } from '../lib/format';
 import { cloudClient } from '../lib/cloudClient';
-import { FileTypeIcon } from './FileIcon';
+import {
+  buildFolderMap,
+  getDisplayFileName,
+  isFileEffectivelyTrashed,
+  isFolderTrashed,
+} from '../lib/trashUtils';
+import { FileTypeIcon, FolderGraphic } from './FileIcon';
+import { isHeicLikeFile, useResolvedImageUrl } from '../lib/heicPreview';
+
+export { isHeicLikeFile };
 
 export function NewFolderModal({
   open,
@@ -231,8 +240,15 @@ export function FilePreviewModal({
   const [textPreview, setTextPreview] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const isImageFile = Boolean(file && file.category === 'image');
+  const imageState = useResolvedImageUrl(file, {
+    enabled: isImageFile,
+    variant: 'full',
+    lazy: false,
+  });
+
   useEffect(() => {
-    if (!file) {
+    if (!file || file.category === 'image') {
       setUrl(null);
       setTextPreview(null);
       setError(null);
@@ -279,6 +295,9 @@ export function FilePreviewModal({
 
   if (!file) return null;
 
+  const displayName = getDisplayFileName(file);
+  const imageReady = isImageFile && Boolean(imageState.url) && !imageState.imgFailed;
+
   return (
     <div className="fixed inset-0 z-50 bg-black/85 flex flex-col">
       <div className="h-[58px] px-5 border-b border-[#262626] bg-[#141414] flex items-center justify-between gap-4">
@@ -313,17 +332,44 @@ export function FilePreviewModal({
       </div>
 
       <div className="flex-1 overflow-auto flex items-center justify-center p-6">
-        {error ? (
+        {isImageFile ? (
+          imageState.loading || (!imageState.url && !imageState.error && !imageState.imgFailed) ? (
+            <p className="text-[14px] text-[#A3A3A3]">
+              {isHeicLikeFile(file) ? 'Converting HEIC image...' : 'Loading preview...'}
+            </p>
+          ) : imageReady && imageState.url ? (
+            <img
+              src={imageState.url}
+              alt={displayName}
+              referrerPolicy="no-referrer"
+              onError={imageState.onImgError}
+              className="max-w-full max-h-full object-contain rounded-[4px]"
+            />
+          ) : (
+            <div className="bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-8 text-center max-w-sm">
+              <div className="flex justify-center mb-3">
+                <FileTypeIcon category={file.category} name={displayName} size={42} />
+              </div>
+              <p className="text-[14px] font-semibold text-white mb-1 break-all">{displayName}</p>
+              <p className="text-[13px] text-[#9A9A9A] mb-5">
+                {isHeicLikeFile(file)
+                  ? 'Unable to convert this HEIC image for inline preview. Download the file to view it.'
+                  : imageState.error || 'Inline preview is not available for this image.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => onDownload(file)}
+                className="h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] text-[13.5px] font-semibold inline-flex items-center gap-2"
+              >
+                <Download size={15} />
+                <span>Download file</span>
+              </button>
+            </div>
+          )
+        ) : error ? (
           <p className="text-[14px] text-[#FCA5A5]">{error}</p>
         ) : !url ? (
           <p className="text-[14px] text-[#A3A3A3]">Loading preview...</p>
-        ) : file.category === 'image' ? (
-          <img
-            src={url}
-            alt={file.name}
-            referrerPolicy="no-referrer"
-            className="max-w-full max-h-full object-contain rounded-[4px]"
-          />
         ) : file.category === 'video' ? (
           <video src={url} controls autoPlay className="max-w-full max-h-full rounded-[4px]" />
         ) : file.category === 'audio' ? (
@@ -508,3 +554,299 @@ export function UpgradeModal({
     </div>
   );
 }
+
+export function FolderDestinationModal({
+  open,
+  mode,
+  itemCount,
+  folders,
+  disabledFolderIds,
+  currentFolderId,
+  onClose,
+  onSubmit,
+}: {
+  open: boolean;
+  mode: 'move' | 'copy';
+  itemCount: number;
+  folders: CloudFolder[];
+  disabledFolderIds?: Set<string>;
+  currentFolderId: string | null;
+  onClose: () => void;
+  onSubmit: (targetFolderId: string | null) => Promise<void>;
+}) {
+  const [selectedFolderId, setSelectedFolderId] = useState<string | null>(currentFolderId);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setSelectedFolderId(currentFolderId);
+      setBusy(false);
+    }
+  }, [open, currentFolderId]);
+
+  const orderedFolders = useMemo(() => {
+    const folderMap = buildFolderMap(folders);
+    const active = folders.filter((f) => !isFolderTrashed(f, folderMap));
+    const byParent = new Map<string | null, CloudFolder[]>();
+    for (const f of active) {
+      const key = f.parentId && folderMap.has(f.parentId) ? f.parentId : null;
+      const list = byParent.get(key) || [];
+      list.push(f);
+      byParent.set(key, list);
+    }
+    for (const list of byParent.values()) {
+      list.sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    const flat: Array<{ folder: CloudFolder; depth: number }> = [];
+    const visited = new Set<string>();
+    const walk = (parentId: string | null, depth: number) => {
+      for (const f of byParent.get(parentId) || []) {
+        if (visited.has(f.id)) continue;
+        visited.add(f.id);
+        flat.push({ folder: f, depth });
+        walk(f.id, depth + 1);
+      }
+    };
+    walk(null, 0);
+    return flat;
+  }, [folders]);
+
+  if (!open) return null;
+
+  const isSelectedDisabled = Boolean(selectedFolderId && disabledFolderIds?.has(selectedFolderId));
+  const isSameMoveLocation = mode === 'move' && selectedFolderId === currentFolderId;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-[15px] font-bold text-white">
+            {mode === 'move' ? 'Move' : 'Copy'} {itemCount} {itemCount === 1 ? 'item' : 'items'}
+          </h2>
+          <button type="button" onClick={onClose} className="text-[#8E8E8E] hover:text-white">
+            <X size={18} />
+          </button>
+        </div>
+        <p className="text-[12.5px] text-[#9A9A9A] mb-3">
+          Choose a destination folder in your Cloud drive.
+        </p>
+
+        <div className="max-h-64 overflow-y-auto border border-[#2C2C2C] rounded-[6px] bg-[#141414] divide-y divide-[#1E1E1E] mb-4">
+          <button
+            type="button"
+            onClick={() => setSelectedFolderId(null)}
+            className={`w-full px-3 py-2.5 flex items-center gap-2.5 text-left text-[13px] transition-colors ${
+              selectedFolderId === null
+                ? 'bg-[#2A2A2A] text-white font-semibold'
+                : 'text-[#D4D4D4] hover:bg-[#1E1E1E]'
+            }`}
+          >
+            <HardDrive size={15} className="text-[#A3A3A3] shrink-0" />
+            <span className="truncate flex-1">Cloud drive</span>
+            {selectedFolderId === null && <Check size={14} className="text-white shrink-0" />}
+          </button>
+
+          {orderedFolders.map(({ folder, depth }) => {
+            const disabled = Boolean(disabledFolderIds?.has(folder.id));
+            const selected = selectedFolderId === folder.id;
+            return (
+              <button
+                key={folder.id}
+                type="button"
+                disabled={disabled}
+                onClick={() => setSelectedFolderId(folder.id)}
+                style={{ paddingLeft: `${12 + (depth + 1) * 16}px` }}
+                className={`w-full pr-3 py-2 flex items-center gap-2.5 text-left text-[13px] transition-colors ${
+                  disabled
+                    ? 'text-[#555555] cursor-not-allowed'
+                    : selected
+                      ? 'bg-[#2A2A2A] text-white font-semibold'
+                      : 'text-[#D4D4D4] hover:bg-[#1E1E1E]'
+                }`}
+              >
+                <Folder size={15} className="text-[#F5B014] shrink-0" />
+                <span className="truncate flex-1">{folder.name}</span>
+                {selected && <Check size={14} className="text-white shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-[36px] px-4 rounded-[4px] bg-[#2B2B2B] hover:bg-[#383838] text-white text-[13px] font-medium"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={busy || isSelectedDisabled || isSameMoveLocation}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onSubmit(selectedFolderId);
+                onClose();
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] disabled:opacity-50 text-[#141414] text-[13px] font-semibold"
+          >
+            {busy
+              ? mode === 'move'
+                ? 'Moving...'
+                : 'Copying...'
+              : mode === 'move'
+                ? 'Move here'
+                : 'Copy here'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SharePickerModal({
+  open,
+  folders,
+  files,
+  onClose,
+  onShareFolder,
+  onShareFile,
+}: {
+  open: boolean;
+  folders: CloudFolder[];
+  files: CloudFile[];
+  onClose: () => void;
+  onShareFolder: (folder: CloudFolder) => Promise<void>;
+  onShareFile: (file: CloudFile) => Promise<void>;
+}) {
+  const [query, setQuery] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setQuery('');
+      setBusyId(null);
+    }
+  }, [open]);
+
+  const { activeFolders, activeFiles } = useMemo(() => {
+    const folderMap = buildFolderMap(folders);
+    const q = query.trim().toLowerCase();
+    return {
+      activeFolders: folders
+        .filter((f) => !isFolderTrashed(f, folderMap))
+        .filter((f) => (!q ? true : f.name.toLowerCase().includes(q))),
+      activeFiles: files
+        .filter((f) => !isFileEffectivelyTrashed(f, folderMap))
+        .filter((f) => (!q ? true : getDisplayFileName(f).toLowerCase().includes(q))),
+    };
+  }, [folders, files, query]);
+
+  if (!open) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+      <div className="w-full max-w-lg bg-[#1E1E1E] border border-[#323232] rounded-[8px] overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#2C2C2C] flex items-center justify-between">
+          <h2 className="text-[15px] font-bold text-white">Create new share link</h2>
+          <button type="button" onClick={onClose} className="text-[#8E8E8E] hover:text-white">
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="p-4 border-b border-[#262626]">
+          <input
+            type="text"
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search Cloud drive files or folders..."
+            className="w-full h-[36px] px-3 bg-[#141414] border border-[#353535] focus:border-[#737373] rounded-[4px] text-[13px] text-white outline-none"
+          />
+        </div>
+
+        <div className="max-h-80 overflow-y-auto divide-y divide-[#252525] p-2">
+          {activeFolders.length === 0 && activeFiles.length === 0 ? (
+            <p className="py-8 text-center text-[13px] text-[#8E8E8E]">
+              No matching files or folders found in Cloud drive.
+            </p>
+          ) : (
+            <>
+              {activeFolders.map((folder) => (
+                <div
+                  key={`folder-${folder.id}`}
+                  className="flex items-center justify-between px-3 py-2.5 hover:bg-[#252525] rounded"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FolderGraphic variant={folder.iconVariant} size={18} />
+                    <span className="text-[13px] text-white truncate">{folder.name}</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busyId !== null}
+                    onClick={async () => {
+                      setBusyId(folder.id);
+                      try {
+                        await onShareFolder(folder);
+                        onClose();
+                      } finally {
+                        setBusyId(null);
+                      }
+                    }}
+                    className="h-[30px] px-3 rounded-[4px] bg-white hover:bg-[#E5E5E5] disabled:opacity-50 text-[#141414] text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0"
+                  >
+                    <Link2 size={13} />
+                    <span>{busyId === folder.id ? 'Creating...' : 'Create link'}</span>
+                  </button>
+                </div>
+              ))}
+              {activeFiles.map((file) => {
+                const displayName = getDisplayFileName(file);
+                return (
+                  <div
+                    key={`file-${file.id}`}
+                    className="flex items-center justify-between px-3 py-2.5 hover:bg-[#252525] rounded"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <FileTypeIcon category={file.category} name={displayName} size={18} />
+                      <div className="min-w-0">
+                        <p className="text-[13px] text-white truncate">{displayName}</p>
+                        <p className="text-[11px] text-[#8E8E8E] tabular-nums">
+                          {formatBytes(file.sizeBytes)}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busyId !== null}
+                      onClick={async () => {
+                        setBusyId(file.id);
+                        try {
+                          await onShareFile(file);
+                          onClose();
+                        } finally {
+                          setBusyId(null);
+                        }
+                      }}
+                      className="h-[30px] px-3 rounded-[4px] bg-white hover:bg-[#E5E5E5] disabled:opacity-50 text-[#141414] text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0"
+                    >
+                      <Link2 size={13} />
+                      <span>{busyId === file.id ? 'Creating...' : 'Create link'}</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+

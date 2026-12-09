@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   FolderHeart,
+  ImagePlus,
   ListMusic,
   Play,
   Plus,
@@ -15,6 +16,7 @@ import { formatBytes, formatDateTime } from '../lib/format';
 import { cloudClient } from '../lib/cloudClient';
 import { buildFolderMap, isFileEffectivelyTrashed } from '../lib/trashUtils';
 import { FileTypeIcon } from './FileIcon';
+import { useResolvedImageUrl } from '../lib/heicPreview';
 
 interface CollectionsViewProps {
   kind: 'albums' | 'playlists';
@@ -35,42 +37,33 @@ interface CollectionsViewProps {
 }
 
 function AlbumCover({ file }: { file?: CloudFile }) {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    let active = true;
-    let blobUrl: string | null = null;
-    if (file && file.category === 'image') {
-      cloudClient
-        .getFileObjectUrl(file)
-        .then((u) => {
-          if (!active) {
-            if (u.startsWith('blob:')) URL.revokeObjectURL(u);
-            return;
-          }
-          if (u.startsWith('blob:')) blobUrl = u;
-          setUrl(u);
-        })
-        .catch(() => {});
-    }
-    return () => {
-      active = false;
-      if (blobUrl) URL.revokeObjectURL(blobUrl);
-    };
-  }, [file]);
+  const { targetRef, url, imgFailed, onImgError } = useResolvedImageUrl(file, {
+    enabled: Boolean(file && file.category === 'image'),
+    variant: 'thumb',
+    lazy: true,
+  });
 
-  if (url) {
+  if (url && !imgFailed) {
     return (
-      <img
-        src={url}
-        alt={file?.name || 'Album cover'}
-        referrerPolicy="no-referrer"
-        className="w-full h-full object-cover"
-      />
+      <div ref={targetRef} className="w-full h-full">
+        <img
+          src={url}
+          alt={file?.name || 'Album cover'}
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          onError={onImgError}
+          className="w-full h-full object-cover"
+        />
+      </div>
     );
   }
   return (
-    <div className="w-full h-full flex items-center justify-center bg-[#181818]">
-      <FolderHeart size={32} className="text-[#666666]" />
+    <div ref={targetRef} className="w-full h-full flex items-center justify-center bg-[#181818]">
+      {file ? (
+        <FileTypeIcon category={file.category} name={file.name} size={32} />
+      ) : (
+        <FolderHeart size={32} className="text-[#666666]" />
+      )}
     </div>
   );
 }
@@ -534,44 +527,61 @@ export function CollectionsView({
   const list = kind === 'albums' ? filteredAlbums : filteredPlaylists;
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-6">
-      <div className="flex items-center justify-between gap-3 mb-5">
-        <button
-          type="button"
-          onClick={() => setCreateOpen(true)}
-          className="h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors whitespace-nowrap"
-        >
-          <Plus size={16} strokeWidth={2.2} />
-          <span>{kind === 'albums' ? 'New album' : 'New playlist'}</span>
-        </button>
+    <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-3 pb-6">
+      {list.length > 0 && (
+        <>
+          <div className="flex items-center justify-between gap-3 mb-5">
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              className="h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+            >
+              <Plus size={16} strokeWidth={2.2} />
+              <span>{kind === 'albums' ? 'New album' : 'New playlist'}</span>
+            </button>
 
-        <span className="text-[12.5px] text-[#8E8E8E] tabular-nums">
-          {list.length} {kind}
-        </span>
-      </div>
+            <span className="text-[12.5px] text-[#8E8E8E] tabular-nums">
+              {list.length} {kind}
+            </span>
+          </div>
 
-      <h1 className="text-[15px] font-bold text-white mb-4">
-        {kind === 'albums' ? 'Albums' : 'Playlists'}
-      </h1>
+          <h1 className="text-[15px] font-bold text-white mb-4">
+            {kind === 'albums' ? 'Albums' : 'Playlists'}
+          </h1>
+        </>
+      )}
 
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto flex flex-col">
         {list.length === 0 ? (
-          <div className="py-16 px-4 text-center border border-dashed border-[#2B2B2B] rounded-[6px]">
-            <p className="text-[15px] font-semibold text-white mb-1">
-              {kind === 'albums' ? 'No albums created yet' : 'No playlists created yet'}
+          <div className="flex-1 flex flex-col items-center justify-center py-16 px-4 text-center">
+            {kind === 'albums' ? (
+              <div className="relative w-28 h-24 mb-5 flex items-center justify-center">
+                <div className="w-16 h-12 rounded-[10px] bg-[#D91B23] rotate-[-10deg] -translate-x-3 shadow-lg" />
+                <div className="w-16 h-12 rounded-[10px] bg-[#2563EB] rotate-[6deg] translate-x-2 -translate-y-1 shadow-lg" />
+                <div className="absolute w-16 h-12 rounded-[10px] bg-[#1E1E1E]/85 border border-white/25 backdrop-blur flex items-center justify-center translate-y-2 shadow-xl">
+                  <ImagePlus size={22} className="text-[#EF4444]" />
+                </div>
+              </div>
+            ) : (
+              <div className="w-16 h-16 rounded-2xl bg-[#1F1F1F] border border-[#2F2F2F] flex items-center justify-center mb-5 text-[#A3A3A3]">
+                <ListMusic size={28} />
+              </div>
+            )}
+            <p className="text-[17px] font-bold text-white mb-1.5">
+              {kind === 'albums' ? 'No albums yet' : 'No playlists yet'}
             </p>
-            <p className="text-[13px] text-[#8E8E8E] mb-5">
+            <p className="text-[13px] text-[#8E8E8E] mb-6 max-w-md">
               {kind === 'albums'
-                ? 'Group your uploaded photos into curated albums.'
+                ? 'Group photos and videos into an album to browse them together — and share the whole set with one link'
                 : 'Build continuous playback queues from your uploaded videos and audio.'}
             </p>
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
-              className="h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center gap-2"
+              className="h-[38px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center gap-2"
             >
-              <Plus size={15} />
-              <span>{kind === 'albums' ? 'Create album' : 'Create playlist'}</span>
+              <ImagePlus size={16} />
+              <span>{kind === 'albums' ? 'New album' : 'New playlist'}</span>
             </button>
           </div>
         ) : kind === 'albums' ? (

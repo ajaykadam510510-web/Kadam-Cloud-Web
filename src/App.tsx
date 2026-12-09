@@ -36,6 +36,7 @@ import { setAppDateFormatMode } from './lib/format';
 import {
   buildFolderMap,
   getDisplayFileName,
+  isDirectlyTrashedFolder,
   isFileEffectivelyTrashed,
   isFileTrashed,
   isFolderTrashed,
@@ -66,6 +67,7 @@ export default function App() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
 
   const [activePage, setActivePage] = useState<AppPage>('drive');
+  const [mediaTab, setMediaTab] = useState<'timeline' | 'albums' | 'playlists'>('timeline');
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('account');
   const [activeRightPanel, setActiveRightPanel] = useState<RightPanelKind>(null);
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
@@ -75,6 +77,22 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [scopeActive, setScopeActive] = useState(true);
   const [viewMode, setViewMode] = useState<ViewMode>('list');
+  const [driveToolbarCollapsed, setDriveToolbarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('kadam_drive_toolbar_collapsed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [binToolbarCollapsed, setBinToolbarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('kadam_bin_toolbar_collapsed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [binConfirmEmptyOpen, setBinConfirmEmptyOpen] = useState(false);
+  const compactFileInputRef = useRef<HTMLInputElement>(null);
 
   const [folders, setFolders] = useState<CloudFolder[]>([]);
   const [files, setFiles] = useState<CloudFile[]>([]);
@@ -300,6 +318,13 @@ export default function App() {
     [files, folderMap]
   );
 
+  const trashedCount = useMemo(
+    () =>
+      folders.filter((f) => isDirectlyTrashedFolder(f)).length +
+      files.filter((f) => isFileTrashed(f)).length,
+    [folders, files]
+  );
+
   const notifications = useMemo<NotificationItem[]>(() => {
     const prefs = profile?.preferences;
     const allowUploads = prefs?.notifyUploads ?? true;
@@ -392,6 +417,85 @@ export default function App() {
     if (!profile) return;
     await cloudClient.trashFile(file);
     await loadWorkspace(profile.id);
+  };
+
+  const handleBulkTrash = async (foldersToTrash: CloudFolder[], filesToTrash: CloudFile[]) => {
+    if (!profile) return;
+    try {
+      for (const folder of foldersToTrash) {
+        await cloudClient.trashFolder(folder);
+        if (currentFolderId === folder.id) setCurrentFolderId(null);
+      }
+      for (const file of filesToTrash) {
+        await cloudClient.trashFile(file);
+      }
+      await loadWorkspace(profile.id);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to move items to Recycle bin');
+    }
+  };
+
+  const handleBulkFavorite = async (
+    foldersToUpdate: CloudFolder[],
+    filesToUpdate: CloudFile[],
+    isFavorite: boolean
+  ) => {
+    if (!profile) return;
+    try {
+      for (const folder of foldersToUpdate) {
+        if (folder.isFavorite !== isFavorite) {
+          await cloudClient.updateFolder(folder.id, { isFavorite });
+        }
+      }
+      for (const file of filesToUpdate) {
+        if (file.isFavorite !== isFavorite) {
+          await cloudClient.updateFile(file.id, { isFavorite });
+        }
+      }
+      await loadWorkspace(profile.id);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to update favourites');
+    }
+  };
+
+  const handleMoveItems = async (
+    foldersToMove: CloudFolder[],
+    filesToMove: CloudFile[],
+    targetFolderId: string | null
+  ) => {
+    if (!profile) return;
+    try {
+      for (const folder of foldersToMove) {
+        await cloudClient.updateFolder(folder.id, { parentId: targetFolderId });
+      }
+      for (const file of filesToMove) {
+        await cloudClient.updateFile(file.id, { folderId: targetFolderId });
+      }
+      await loadWorkspace(profile.id);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to move selected items');
+      throw err;
+    }
+  };
+
+  const handleCopyItems = async (
+    foldersToCopy: CloudFolder[],
+    filesToCopy: CloudFile[],
+    targetFolderId: string | null
+  ) => {
+    if (!profile) return;
+    try {
+      for (const folder of foldersToCopy) {
+        await cloudClient.copyFolderToFolder(profile.id, folder, targetFolderId, folders, files);
+      }
+      for (const file of filesToCopy) {
+        await cloudClient.copyFileToFolder(profile.id, file, targetFolderId);
+      }
+      await loadWorkspace(profile.id);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to copy selected items');
+      throw err;
+    }
   };
 
   const handleRestoreFolder = async (folder: CloudFolder) => {
@@ -561,6 +665,25 @@ export default function App() {
             setActivePage('settings');
           }}
           onSignOut={handleSignOut}
+          showCompactDriveActions={driveToolbarCollapsed && activePage === 'drive'}
+          showCompactNewFolder={driveToolbarCollapsed && activePage === 'drive'}
+          onCompactUpload={() => compactFileInputRef.current?.click()}
+          onCompactNewFolder={() => setNewFolderOpen(true)}
+          showCompactEmptyBin={
+            activePage === 'bin' && binToolbarCollapsed && trashedCount > 0
+          }
+          onCompactEmptyBin={() => setBinConfirmEmptyOpen(true)}
+        />
+        <input
+          ref={compactFileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const picked = Array.from(e.target.files || []);
+            if (picked.length > 0) void handleUploadFiles(picked);
+            e.target.value = '';
+          }}
         />
 
         {errorBanner && (
@@ -624,81 +747,159 @@ export default function App() {
             }
             onTrashFolder={handleTrashFolder}
             onTrashFile={handleTrashFile}
+            onBulkTrash={handleBulkTrash}
+            onBulkFavorite={handleBulkFavorite}
+            onMoveItems={handleMoveItems}
+            onCopyItems={handleCopyItems}
             onShareFolder={handleShareFolder}
             onShareFile={handleShareFile}
             onPreviewFile={setPreviewFile}
             onDownloadFile={handleDownloadFile}
             onAddToAlbum={(file) => setCollectionPickerTarget({ kind: 'album', file })}
             onAddToPlaylist={(file) => setCollectionPickerTarget({ kind: 'playlist', file })}
-          />
-        )}
-
-        {(activePage === 'photos' || activePage === 'videos') && (
-          <MediaView
-            kind={activePage}
-            files={files}
-            folders={folders}
-            searchQuery={searchQuery}
-            viewMode={viewMode === 'list' ? 'grid' : 'list'}
-            onChangeViewMode={(m) => handleToggleViewMode(m)}
-            onUploadFiles={handleUploadFiles}
-            onPreviewFile={setPreviewFile}
-            onDownloadFile={handleDownloadFile}
-            onShareFile={handleShareFile}
-            onToggleFavorite={handleToggleFileFavorite}
-            onTrashFile={handleTrashFile}
-            onAddToCollection={(file) =>
-              setCollectionPickerTarget({
-                kind: activePage === 'photos' ? 'album' : 'playlist',
-                file,
+            toolbarCollapsed={driveToolbarCollapsed}
+            onToggleToolbarCollapsed={() =>
+              setDriveToolbarCollapsed((prev) => {
+                const next = !prev;
+                try {
+                  window.localStorage.setItem('kadam_drive_toolbar_collapsed_v1', next ? '1' : '0');
+                } catch {
+                  // ignore
+                }
+                return next;
               })
             }
+            showRecentActivity={profile.preferences?.showRecentActivity ?? true}
+            recentActorName={profile.fullName || profile.email.split('@')[0] || 'User'}
+            onEnableRecentActivity={async () => {
+              const updated = await cloudClient.updatePreferences(
+                profile.id,
+                { showRecentActivity: true },
+                profile.email
+              );
+              setProfile(updated);
+            }}
+            onNavigateToDriveFolder={(folderId) => {
+              setCurrentFolderId(folderId);
+              setActivePage('drive');
+            }}
           />
         )}
 
-        {(activePage === 'albums' || activePage === 'playlists') && (
-          <CollectionsView
-            kind={activePage}
-            albums={albums}
-            playlists={playlists}
-            files={files}
-            folders={folders}
-            searchQuery={searchQuery}
-            onCreateAlbum={async (name, description) => {
-              await cloudClient.createAlbum(profile.id, name, description);
-              await loadWorkspace(profile.id);
-            }}
-            onDeleteAlbum={async (id) => {
-              await cloudClient.deleteAlbum(id);
-              await loadWorkspace(profile.id);
-            }}
-            onAddAlbumItem={async (albumId, fileId) => {
-              await cloudClient.addItemToAlbum(profile.id, albumId, fileId);
-              await loadWorkspace(profile.id);
-            }}
-            onRemoveAlbumItem={async (albumId, fileId) => {
-              await cloudClient.removeItemFromAlbum(albumId, fileId);
-              await loadWorkspace(profile.id);
-            }}
-            onCreatePlaylist={async (name, description) => {
-              await cloudClient.createPlaylist(profile.id, name, description);
-              await loadWorkspace(profile.id);
-            }}
-            onDeletePlaylist={async (id) => {
-              await cloudClient.deletePlaylist(id);
-              await loadWorkspace(profile.id);
-            }}
-            onAddPlaylistItem={async (playlistId, fileId) => {
-              await cloudClient.addItemToPlaylist(profile.id, playlistId, fileId);
-              await loadWorkspace(profile.id);
-            }}
-            onRemovePlaylistItem={async (playlistId, fileId) => {
-              await cloudClient.removeItemFromPlaylist(playlistId, fileId);
-              await loadWorkspace(profile.id);
-            }}
-            onPreviewFile={setPreviewFile}
-          />
-        )}
+        {(activePage === 'media' ||
+          activePage === 'photos' ||
+          activePage === 'videos' ||
+          activePage === 'albums' ||
+          activePage === 'playlists') && (() => {
+          const currentMediaView =
+            activePage === 'media'
+              ? mediaTab
+              : (activePage as 'photos' | 'videos' | 'albums' | 'playlists');
+
+          return (
+            <div className="flex-1 flex flex-col min-h-0">
+              {activePage === 'media' && (
+                <div className="px-4 md:px-6 flex items-center gap-6 border-b border-[#262626] shrink-0">
+                  {(
+                    [
+                      ['timeline', 'Timeline'],
+                      ['albums', 'Albums'],
+                      ['playlists', 'Playlists'],
+                    ] as const
+                  ).map(([tabId, label]) => {
+                    const active = mediaTab === tabId;
+                    return (
+                      <button
+                        key={tabId}
+                        type="button"
+                        onClick={() => setMediaTab(tabId)}
+                        className={`relative py-3 text-[15px] font-semibold transition-colors whitespace-nowrap ${
+                          active ? 'text-white' : 'text-[#A3A3A3] hover:text-white'
+                        }`}
+                      >
+                        {label}
+                        {active && (
+                          <span className="absolute left-0 right-0 bottom-0 h-[2px] bg-[#D91B23]" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {currentMediaView === 'timeline' ||
+              currentMediaView === 'photos' ||
+              currentMediaView === 'videos' ? (
+                <MediaView
+                  kind={currentMediaView === 'timeline' ? 'all' : currentMediaView}
+                  files={files}
+                  folders={folders}
+                  searchQuery={searchQuery}
+                  viewMode={viewMode === 'list' ? 'grid' : 'list'}
+                  onChangeViewMode={(m) => handleToggleViewMode(m)}
+                  onUploadFiles={handleUploadFiles}
+                  onPreviewFile={setPreviewFile}
+                  onDownloadFile={handleDownloadFile}
+                  onShareFile={handleShareFile}
+                  onToggleFavorite={handleToggleFileFavorite}
+                  onTrashFile={handleTrashFile}
+                  onBulkTrash={async (filesToTrash) => handleBulkTrash([], filesToTrash)}
+                  onBulkFavorite={async (filesToUpdate, fav) =>
+                    handleBulkFavorite([], filesToUpdate, fav)
+                  }
+                  onAddToCollection={(file) =>
+                    setCollectionPickerTarget({
+                      kind: file.category === 'video' ? 'playlist' : 'album',
+                      file,
+                    })
+                  }
+                />
+              ) : (
+                <CollectionsView
+                  kind={currentMediaView}
+                  albums={albums}
+                  playlists={playlists}
+                  files={files}
+                  folders={folders}
+                  searchQuery={searchQuery}
+                  onCreateAlbum={async (name, description) => {
+                    await cloudClient.createAlbum(profile.id, name, description);
+                    await loadWorkspace(profile.id);
+                  }}
+                  onDeleteAlbum={async (id) => {
+                    await cloudClient.deleteAlbum(id);
+                    await loadWorkspace(profile.id);
+                  }}
+                  onAddAlbumItem={async (albumId, fileId) => {
+                    await cloudClient.addItemToAlbum(profile.id, albumId, fileId);
+                    await loadWorkspace(profile.id);
+                  }}
+                  onRemoveAlbumItem={async (albumId, fileId) => {
+                    await cloudClient.removeItemFromAlbum(albumId, fileId);
+                    await loadWorkspace(profile.id);
+                  }}
+                  onCreatePlaylist={async (name, description) => {
+                    await cloudClient.createPlaylist(profile.id, name, description);
+                    await loadWorkspace(profile.id);
+                  }}
+                  onDeletePlaylist={async (id) => {
+                    await cloudClient.deletePlaylist(id);
+                    await loadWorkspace(profile.id);
+                  }}
+                  onAddPlaylistItem={async (playlistId, fileId) => {
+                    await cloudClient.addItemToPlaylist(profile.id, playlistId, fileId);
+                    await loadWorkspace(profile.id);
+                  }}
+                  onRemovePlaylistItem={async (playlistId, fileId) => {
+                    await cloudClient.removeItemFromPlaylist(playlistId, fileId);
+                    await loadWorkspace(profile.id);
+                  }}
+                  onPreviewFile={setPreviewFile}
+                />
+              )}
+            </div>
+          );
+        })()}
 
         {activePage === 'shared' && (
           <SharedFilesView
@@ -714,6 +915,8 @@ export default function App() {
               await cloudClient.deleteShareLink(id);
               await loadWorkspace(profile.id);
             }}
+            onShareFolder={handleShareFolder}
+            onShareFile={handleShareFile}
           />
         )}
 
@@ -722,6 +925,31 @@ export default function App() {
             folders={folders}
             files={files}
             searchQuery={searchQuery}
+            binRetentionDays={profile.preferences?.binRetentionDays ?? 7}
+            onOpenRetentionSettings={() => {
+              setSettingsSection('files');
+              setActivePage('settings');
+              setTimeout(() => {
+                document.getElementById('settings-bin')?.scrollIntoView({
+                  behavior: 'smooth',
+                  block: 'start',
+                });
+              }, 80);
+            }}
+            toolbarCollapsed={binToolbarCollapsed}
+            onToggleToolbarCollapsed={() =>
+              setBinToolbarCollapsed((prev) => {
+                const next = !prev;
+                try {
+                  window.localStorage.setItem('kadam_bin_toolbar_collapsed_v1', next ? '1' : '0');
+                } catch {
+                  // ignore
+                }
+                return next;
+              })
+            }
+            confirmEmptyOpen={binConfirmEmptyOpen}
+            onSetConfirmEmptyOpen={setBinConfirmEmptyOpen}
             onRestoreFolder={handleRestoreFolder}
             onRestoreFile={handleRestoreFile}
             onDeleteFolderPermanently={handleDeleteFolderPermanently}

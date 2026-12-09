@@ -1,6 +1,7 @@
 export type AppPage =
   | 'home'
   | 'drive'
+  | 'media'
   | 'photos'
   | 'videos'
   | 'albums'

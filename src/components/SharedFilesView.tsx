@@ -1,9 +1,36 @@
-import { useMemo, useState } from 'react';
-import { Check, Copy, ExternalLink, Globe, Lock, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronsDown,
+  ChevronsUp,
+  Copy,
+  ExternalLink,
+  FolderInput,
+  FolderOutput,
+  FolderPlus,
+  FolderUp,
+  Globe,
+  LayoutGrid,
+  Link2,
+  List,
+  Lock,
+  Minus,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import { CloudFile, CloudFolder, SharedLink } from '../types/cloud';
 import { formatDateTime } from '../lib/format';
 import { getDisplayFileName, getDisplayFolderName } from '../lib/trashUtils';
 import { FileTypeIcon, FolderGraphic } from './FileIcon';
+import { SharePickerModal } from './Modals';
+import { useResolvedImageUrl } from '../lib/heicPreview';
+
+type SharedTab = 'incoming' | 'outgoing' | 'links' | 'requests';
+type LinkTypeFilter = 'all' | 'folder' | 'image' | 'video' | 'audio' | 'document' | 'pdf' | 'other';
+type DateFilter = 'all' | 'today' | '7d' | '30d' | 'year' | 'older';
 
 interface SharedFilesViewProps {
   shares: SharedLink[];
@@ -12,6 +39,75 @@ interface SharedFilesViewProps {
   searchQuery: string;
   onTogglePublic: (share: SharedLink) => Promise<void>;
   onRevokeShare: (id: string) => Promise<void>;
+  onShareFolder?: (folder: CloudFolder) => Promise<void>;
+  onShareFile?: (file: CloudFile) => Promise<void>;
+}
+
+function SharedThumbnail({
+  file,
+  isFolder,
+  variant,
+  category,
+  name,
+}: {
+  file?: CloudFile;
+  isFolder: boolean;
+  variant: 'folder' | 'camera';
+  category: CloudFile['category'];
+  name: string;
+}) {
+  const { targetRef, url, imgFailed, onImgError } = useResolvedImageUrl(file, {
+    enabled: Boolean(!isFolder && file && file.category === 'image'),
+    variant: 'thumb',
+    lazy: true,
+  });
+
+  if (isFolder) {
+    return (
+      <div className="w-full h-full flex items-center justify-center bg-[#181818]">
+        <FolderGraphic variant={variant} size={52} />
+      </div>
+    );
+  }
+
+  if (url && !imgFailed) {
+    return (
+      <div ref={targetRef} className="w-full h-full">
+        <img
+          src={url}
+          alt={name}
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          onError={onImgError}
+          className="w-full h-full object-cover"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div ref={targetRef} className="w-full h-full flex items-center justify-center bg-[#181818]">
+      <FileTypeIcon category={category} name={name} size={42} />
+    </div>
+  );
+}
+
+function matchesDateFilter(iso: string, filter: DateFilter): boolean {
+  if (filter === 'all') return true;
+  const d = new Date(iso);
+  const ts = d.getTime();
+  if (Number.isNaN(ts)) return false;
+  const now = new Date();
+  if (filter === 'today') {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    return ts >= start.getTime();
+  }
+  if (filter === '7d') return now.getTime() - ts <= 7 * 24 * 60 * 60 * 1000;
+  if (filter === '30d') return now.getTime() - ts <= 30 * 24 * 60 * 60 * 1000;
+  if (filter === 'year') return d.getFullYear() === now.getFullYear();
+  if (filter === 'older') return d.getFullYear() < now.getFullYear();
+  return true;
 }
 
 export function SharedFilesView({
@@ -21,8 +117,31 @@ export function SharedFilesView({
   searchQuery,
   onTogglePublic,
   onRevokeShare,
+  onShareFolder,
+  onShareFile,
 }: SharedFilesViewProps) {
+  const [activeTab, setActiveTab] = useState<SharedTab>('links');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [linksViewMode, setLinksViewMode] = useState<'grid' | 'list'>('grid');
+  const [typeFilter, setTypeFilter] = useState<LinkTypeFilter>('all');
+  const [modifiedFilter, setModifiedFilter] = useState<DateFilter>('all');
+  const [addedFilter, setAddedFilter] = useState<DateFilter>('all');
+  const [openMenu, setOpenMenu] = useState<'type' | 'modified' | 'added' | null>(null);
+  const [sortAsc, setSortAsc] = useState(true);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [headerCollapsed, setHeaderCollapsed] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
 
   const fileMap = useMemo(() => new Map(files.map((f) => [f.id, f])), [files]);
   const folderMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
@@ -33,20 +152,40 @@ export function SharedFilesView({
       .map((s) => {
         const file = s.fileId ? fileMap.get(s.fileId) : undefined;
         const folder = s.folderId ? folderMap.get(s.folderId) : undefined;
+        const isFolder = Boolean(s.folderId);
+        const category = file?.category || 'other';
         return {
           share: s,
+          file,
+          folder,
           name: folder
             ? getDisplayFolderName(folder)
             : file
               ? getDisplayFileName(file)
-              : 'Removed item',
-          isFolder: Boolean(s.folderId),
-          category: file?.category || 'other',
+              : s.itemName || 'Removed item',
+          isFolder,
+          category,
           variant: folder?.iconVariant || 'folder',
+          updatedAt: folder?.updatedAt || file?.updatedAt || s.createdAt,
         };
       })
-      .filter((item) => (!q ? true : item.name.toLowerCase().includes(q)));
-  }, [shares, fileMap, folderMap, searchQuery]);
+      .filter((item) => (!q ? true : item.name.toLowerCase().includes(q)))
+      .filter((item) => {
+        if (typeFilter === 'all') return true;
+        if (typeFilter === 'folder') return item.isFolder;
+        if (item.isFolder) return false;
+        return item.category === typeFilter;
+      })
+      .filter((item) => matchesDateFilter(item.updatedAt, modifiedFilter))
+      .filter((item) => matchesDateFilter(item.share.createdAt, addedFilter))
+      .sort((a, b) =>
+        sortAsc ? a.name.localeCompare(b.name) : b.name.localeCompare(a.name)
+      );
+  }, [shares, fileMap, folderMap, searchQuery, typeFilter, modifiedFilter, addedFilter, sortAsc]);
+
+  const allSelected =
+    enriched.length > 0 && enriched.every((item) => selectedIds.has(item.share.id));
+  const someSelected = selectedIds.size > 0 && !allSelected;
 
   const copyShareUrl = async (share: SharedLink) => {
     const url = `${window.location.origin}/?share=${encodeURIComponent(share.token)}`;
@@ -60,123 +199,568 @@ export function SharedFilesView({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-6">
-      <div className="flex items-center justify-between mb-4 pt-1">
-        <h1 className="text-[15px] font-bold text-white">Shared files</h1>
-        <span className="text-[12.5px] text-[#8E8E8E] tabular-nums">
-          {enriched.length} links
-        </span>
+    <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-1 pb-6">
+      {/* 4 Underline Tabs matching screenshots 215041-215109 */}
+      <div className="flex items-center gap-6 border-b border-[#242424] mb-4 overflow-x-auto shrink-0">
+        {(
+          [
+            ['incoming', 'Incoming shares'],
+            ['outgoing', 'Outgoing shares'],
+            ['links', 'Links'],
+            ['requests', 'File requests'],
+          ] as const
+        ).map(([tabId, label]) => {
+          const active = activeTab === tabId;
+          return (
+            <button
+              key={tabId}
+              type="button"
+              onClick={() => setActiveTab(tabId)}
+              className={`py-2.5 text-[13.5px] font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                active
+                  ? 'border-[#D91B23] text-white'
+                  : 'border-transparent text-[#A3A3A3] hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          );
+        })}
       </div>
 
-      <div className="flex-1 overflow-y-auto">
-        {enriched.length === 0 ? (
-          <div className="py-16 px-4 text-center border border-dashed border-[#2B2B2B] rounded-[6px]">
-            <p className="text-[15px] font-semibold text-white mb-1">No shared links yet</p>
-            <p className="text-[13px] text-[#8E8E8E] max-w-md mx-auto">
-              Use the menu on any file or folder in Cloud drive and select Share link to create a
-              secure public link.
+      {/* INCOMING SHARES TAB */}
+      {activeTab === 'incoming' && (
+        <div className="flex-1 flex flex-col items-center justify-center py-16 px-4 text-center">
+          <div className="w-24 h-20 rounded-2xl bg-[#D4D4D4]/10 border border-[#323232] flex items-center justify-center mb-5 text-[#CFCFCF]">
+            <FolderInput size={44} strokeWidth={1.6} />
+          </div>
+          <p className="text-[19px] font-bold text-white">No incoming shares</p>
+          <p className="text-[13px] text-[#8E8E8E] mt-1.5 max-w-md">
+            Folders shared with you by other users will appear here.
+          </p>
+        </div>
+      )}
+
+      {/* OUTGOING SHARES TAB */}
+      {activeTab === 'outgoing' && (
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="flex items-center justify-between mb-4">
+            {onShareFolder ? (
+              <button
+                type="button"
+                onClick={() => setPickerOpen(true)}
+                className="h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors"
+              >
+                <FolderPlus size={16} />
+                <span>New shared folder</span>
+              </button>
+            ) : (
+              <div />
+            )}
+          </div>
+          <div className="flex-1 flex flex-col items-center justify-center py-16 px-4 text-center">
+            <div className="w-24 h-20 rounded-2xl bg-[#D4D4D4]/10 border border-[#323232] flex items-center justify-center mb-5 text-[#CFCFCF]">
+              <FolderOutput size={44} strokeWidth={1.6} />
+            </div>
+            <p className="text-[19px] font-bold text-white">No outgoing shares</p>
+            <p className="text-[13px] text-[#8E8E8E] mt-1.5 max-w-md">
+              Share folders or create public links under the Links tab.
             </p>
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left min-w-[680px]">
-              <thead>
-                <tr className="h-[40px] border-b border-[#262626] text-[12px] font-medium text-[#A3A3A3]">
-                  <th className="py-2 pr-4">Shared item</th>
-                  <th className="w-32 py-2 pr-4">Access</th>
-                  <th className="w-24 py-2 pr-4">Views</th>
-                  <th className="w-40 py-2 pr-4">Created</th>
-                  <th className="w-40 text-right py-2">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {enriched.map(({ share, name, isFolder, category, variant }) => {
+        </div>
+      )}
+
+      {/* FILE REQUESTS TAB */}
+      {activeTab === 'requests' && (
+        <div className="flex-1 flex flex-col items-center justify-center py-16 px-4 text-center">
+          <div className="w-24 h-24 rounded-2xl bg-[#1E1E1E] border border-[#323232] flex items-center justify-center mb-5 text-[#F5A623]">
+            <FolderUp size={44} strokeWidth={1.6} />
+          </div>
+          <p className="text-[18px] font-bold text-white">No file requests</p>
+          <p className="text-[13px] text-[#8E8E8E] mt-2 max-w-md leading-relaxed mb-6">
+            Share a folder link to collaborate or gather files cleanly inside your Kadam Cloud drive.
+          </p>
+          {onShareFolder && (
+            <button
+              type="button"
+              onClick={() => setPickerOpen(true)}
+              className="h-[38px] px-5 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px]"
+            >
+              Create link for folder
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* LINKS TAB (Matches screenshot 215100 + preserves existing Share table actions) */}
+      {activeTab === 'links' && (
+        <div className="flex-1 flex flex-col min-h-0">
+          {!headerCollapsed && onShareFile && onShareFolder && (
+            <div className="mb-4">
+              <button
+                type="button"
+                onClick={() => setPickerOpen(true)}
+                className="h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors"
+              >
+                <Plus size={16} strokeWidth={2.2} />
+                <span>Create new link</span>
+              </button>
+            </div>
+          )}
+
+          {/* Filters + Right Controls */}
+          <div className="flex items-center justify-between gap-3 mb-3 flex-wrap" ref={menuRef}>
+            {selectedIds.size > 0 ? (
+              <div className="flex items-center gap-2">
+                <span className="h-[28px] px-3 rounded-full bg-[#7A1B22] text-white text-[12px] font-semibold inline-flex items-center gap-2">
+                  <span>{selectedIds.size} selected</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    for (const id of selectedIds) {
+                      await onRevokeShare(id);
+                    }
+                    setSelectedIds(new Set());
+                  }}
+                  className="h-[28px] px-3 rounded-[4px] bg-[#262626] hover:bg-[#D91B23] text-white text-[12px] font-medium inline-flex items-center gap-1.5"
+                >
+                  <Trash2 size={13} />
+                  <span>Revoke selected</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 flex-wrap">
+                {/* Type Filter */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setOpenMenu((m) => (m === 'type' ? null : 'type'))}
+                    className={`h-[30px] px-3.5 rounded-full text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+                      typeFilter !== 'all'
+                        ? 'bg-[#3A3A3A] text-white'
+                        : 'bg-[#262626] hover:bg-[#323232] text-[#E5E5E5]'
+                    }`}
+                  >
+                    <span>{typeFilter === 'all' ? 'Type' : typeFilter}</span>
+                    <ChevronDown size={14} className="text-[#A3A3A3]" />
+                  </button>
+                  {openMenu === 'type' && (
+                    <div className="absolute left-0 mt-1.5 w-44 bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-1.5 z-40">
+                      {(
+                        [
+                          ['all', 'All types'],
+                          ['folder', 'Folders'],
+                          ['image', 'Images'],
+                          ['video', 'Videos'],
+                          ['audio', 'Audio'],
+                          ['document', 'Documents'],
+                          ['pdf', 'PDFs'],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => {
+                            setTypeFilter(id);
+                            setOpenMenu(null);
+                          }}
+                          className={`w-full px-3.5 py-1.5 text-left text-[13px] hover:bg-[#2A2A2A] flex items-center justify-between ${
+                            typeFilter === id ? 'text-white font-semibold' : 'text-[#D4D4D4]'
+                          }`}
+                        >
+                          <span>{label}</span>
+                          {typeFilter === id && <Check size={13} />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Last modified Filter */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setOpenMenu((m) => (m === 'modified' ? null : 'modified'))}
+                    className={`h-[30px] px-3.5 rounded-full text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+                      modifiedFilter !== 'all'
+                        ? 'bg-[#3A3A3A] text-white'
+                        : 'bg-[#262626] hover:bg-[#323232] text-[#E5E5E5]'
+                    }`}
+                  >
+                    <span>Last modified</span>
+                    <ChevronDown size={14} className="text-[#A3A3A3]" />
+                  </button>
+                  {openMenu === 'modified' && (
+                    <div className="absolute left-0 mt-1.5 w-44 bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-1.5 z-40">
+                      {(
+                        [
+                          ['all', 'Any time'],
+                          ['today', 'Today'],
+                          ['7d', 'Last 7 days'],
+                          ['30d', 'Last 30 days'],
+                          ['year', 'This year'],
+                          ['older', 'Older'],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => {
+                            setModifiedFilter(id);
+                            setOpenMenu(null);
+                          }}
+                          className={`w-full px-3.5 py-1.5 text-left text-[13px] hover:bg-[#2A2A2A] flex items-center justify-between ${
+                            modifiedFilter === id ? 'text-white font-semibold' : 'text-[#D4D4D4]'
+                          }`}
+                        >
+                          <span>{label}</span>
+                          {modifiedFilter === id && <Check size={13} />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Date added Filter */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setOpenMenu((m) => (m === 'added' ? null : 'added'))}
+                    className={`h-[30px] px-3.5 rounded-full text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+                      addedFilter !== 'all'
+                        ? 'bg-[#3A3A3A] text-white'
+                        : 'bg-[#262626] hover:bg-[#323232] text-[#E5E5E5]'
+                    }`}
+                  >
+                    <span>Date added</span>
+                    <ChevronDown size={14} className="text-[#A3A3A3]" />
+                  </button>
+                  {openMenu === 'added' && (
+                    <div className="absolute left-0 mt-1.5 w-44 bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-1.5 z-40">
+                      {(
+                        [
+                          ['all', 'Any time'],
+                          ['today', 'Today'],
+                          ['7d', 'Last 7 days'],
+                          ['30d', 'Last 30 days'],
+                          ['year', 'This year'],
+                          ['older', 'Older'],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => {
+                            setAddedFilter(id);
+                            setOpenMenu(null);
+                          }}
+                          className={`w-full px-3.5 py-1.5 text-left text-[13px] hover:bg-[#2A2A2A] flex items-center justify-between ${
+                            addedFilter === id ? 'text-white font-semibold' : 'text-[#D4D4D4]'
+                          }`}
+                        >
+                          <span>{label}</span>
+                          {addedFilter === id && <Check size={13} />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center gap-1.5 ml-auto text-[#D4D4D4]">
+              <span className="text-[12px] text-[#8E8E8E] tabular-nums mr-1">
+                {enriched.length} {enriched.length === 1 ? 'link' : 'links'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setLinksViewMode((v) => (v === 'grid' ? 'list' : 'grid'))}
+                aria-label="Toggle layout view"
+                className="p-1.5 rounded hover:bg-[#242424] hover:text-white"
+              >
+                {linksViewMode === 'grid' ? <List size={18} /> : <LayoutGrid size={18} />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setHeaderCollapsed((v) => !v)}
+                aria-label={headerCollapsed ? 'Expand toolbar' : 'Collapse toolbar'}
+                className="p-1.5 rounded hover:bg-[#242424] hover:text-white"
+              >
+                {headerCollapsed ? <ChevronsDown size={18} /> : <ChevronsUp size={18} />}
+              </button>
+            </div>
+          </div>
+
+          {/* Sort Header Row */}
+          {enriched.length > 0 && (
+            <div className="flex items-center gap-3 pb-2 mb-3 border-b border-[#242424]">
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={allSelected ? true : someSelected ? 'mixed' : false}
+                aria-label="Select all shared links"
+                onClick={() =>
+                  setSelectedIds(
+                    allSelected ? new Set() : new Set(enriched.map((i) => i.share.id))
+                  )
+                }
+                className={`w-4 h-4 rounded-[2px] border flex items-center justify-center ${
+                  allSelected || someSelected
+                    ? 'bg-white border-white text-[#141414]'
+                    : 'border-[#737373] hover:border-white'
+                }`}
+              >
+                {allSelected ? (
+                  <Check size={11} strokeWidth={3} />
+                ) : someSelected ? (
+                  <Minus size={11} strokeWidth={3} />
+                ) : null}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSortAsc((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#A3A3A3] hover:text-white"
+              >
+                {sortAsc ? <ArrowUp size={12} /> : <ArrowDown size={12} />}
+                <span>Name</span>
+              </button>
+            </div>
+          )}
+
+          <div className="flex-1 overflow-y-auto">
+            {enriched.length === 0 ? (
+              <div className="py-16 px-4 text-center border border-dashed border-[#2B2B2B] rounded-[6px]">
+                <p className="text-[15px] font-semibold text-white mb-1">No shared links yet</p>
+                <p className="text-[13px] text-[#8E8E8E] max-w-md mx-auto">
+                  Use Create new link above or the menu on any file or folder in Cloud drive to
+                  create a secure public link.
+                </p>
+              </div>
+            ) : linksViewMode === 'grid' ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
+                {enriched.map(({ share, file, name, isFolder, category, variant }) => {
+                  const selected = selectedIds.has(share.id);
                   const shareUrl = `${window.location.origin}/?share=${encodeURIComponent(share.token)}`;
+                  const isCopied = copiedId === share.id;
                   return (
-                    <tr
+                    <div
                       key={share.id}
-                      className="h-[46px] border-b border-[#1E1E1E] hover:bg-[#1C1C1C] transition-colors"
+                      className={`group rounded-[6px] overflow-hidden border transition-colors ${
+                        selected
+                          ? 'bg-[#211A1A] border-[#D91B23]'
+                          : 'bg-[#1B1B1B] border-[#262626] hover:border-[#404040]'
+                      }`}
                     >
-                      <td className="pr-4 max-w-[280px]">
-                        <div className="flex items-center gap-3">
-                          {isFolder ? (
-                            <FolderGraphic variant={variant} size={19} />
-                          ) : (
-                            <FileTypeIcon category={category} name={name} size={18} />
-                          )}
-                          <span className="text-[13.5px] text-[#F2F2F2] truncate">{name}</span>
-                        </div>
-                      </td>
-                      <td className="pr-4">
+                      <div className="relative aspect-[4/3] bg-[#161616] overflow-hidden">
+                        <SharedThumbnail
+                          file={file}
+                          isFolder={isFolder}
+                          variant={variant}
+                          category={category}
+                          name={name}
+                        />
+
                         <button
                           type="button"
-                          onClick={() => onTogglePublic(share)}
-                          className="inline-flex items-center gap-1.5 text-[12.5px] text-[#D4D4D4] hover:text-white"
+                          role="checkbox"
+                          aria-checked={selected}
+                          aria-label={`Select ${name}`}
+                          onClick={() =>
+                            setSelectedIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(share.id)) next.delete(share.id);
+                              else next.add(share.id);
+                              return next;
+                            })
+                          }
+                          className={`absolute top-2 left-2 w-4 h-4 rounded-[2px] border flex items-center justify-center transition-opacity ${
+                            selected
+                              ? 'bg-white border-white text-[#141414] opacity-100'
+                              : selectedIds.size > 0
+                                ? 'bg-black/65 border-[#D4D4D4] opacity-100'
+                                : 'bg-black/65 border-[#D4D4D4] opacity-0 group-hover:opacity-100 focus:opacity-100'
+                          }`}
                         >
-                          {share.isPublic ? (
-                            <>
-                              <Globe size={14} className="text-[#22C55E]" />
-                              <span>Public link</span>
-                            </>
+                          {selected && <Check size={11} strokeWidth={3} />}
+                        </button>
+
+                        {/* Top-right copy-link pill matching screenshot 215100 */}
+                        <button
+                          type="button"
+                          onClick={() => copyShareUrl(share)}
+                          title={isCopied ? 'Copied!' : 'Copy link'}
+                          aria-label="Copy share link"
+                          className="absolute top-2 right-2 w-7 h-7 rounded-[4px] bg-[#141414]/85 hover:bg-black text-white flex items-center justify-center shadow"
+                        >
+                          {isCopied ? (
+                            <Check size={14} className="text-[#22C55E]" />
                           ) : (
-                            <>
-                              <Lock size={14} className="text-[#9A9A9A]" />
-                              <span>Paused</span>
-                            </>
+                            <Link2 size={14} />
                           )}
                         </button>
-                      </td>
-                      <td className="pr-4 text-[13px] text-[#B3B3B3] tabular-nums">
-                        {share.viewCount}
-                      </td>
-                      <td className="pr-4 text-[13px] text-[#B3B3B3] tabular-nums">
-                        {formatDateTime(share.createdAt)}
-                      </td>
-                      <td className="text-right">
-                        <div className="inline-flex items-center gap-1.5">
+                      </div>
+
+                      <div className="p-2.5">
+                        <p className="text-[13px] font-medium text-white truncate" title={name}>
+                          {name}
+                        </p>
+                        <div className="flex items-center justify-between mt-1.5 gap-1">
                           <button
                             type="button"
-                            onClick={() => copyShareUrl(share)}
-                            className="h-[28px] px-2.5 rounded-[4px] bg-[#262626] hover:bg-[#333333] text-[12px] text-white inline-flex items-center gap-1.5"
+                            onClick={() => onTogglePublic(share)}
+                            className="inline-flex items-center gap-1 text-[11.5px] text-[#9A9A9A] hover:text-white"
                           >
-                            {copiedId === share.id ? (
+                            {share.isPublic ? (
                               <>
-                                <Check size={13} className="text-[#22C55E]" />
-                                <span>Copied</span>
+                                <Globe size={12} className="text-[#22C55E]" />
+                                <span>Public · {share.viewCount}</span>
                               </>
                             ) : (
                               <>
-                                <Copy size={13} />
-                                <span>Copy</span>
+                                <Lock size={12} />
+                                <span>Paused</span>
                               </>
                             )}
                           </button>
-                          <a
-                            href={shareUrl}
-                            title="Open shared view"
-                            className="p-1.5 text-[#A3A3A3] hover:text-white rounded hover:bg-[#2A2A2A]"
-                          >
-                            <ExternalLink size={14} />
-                          </a>
-                          <button
-                            type="button"
-                            onClick={() => onRevokeShare(share.id)}
-                            title="Revoke link"
-                            aria-label="Revoke share link"
-                            className="p-1.5 text-[#8E8E8E] hover:text-[#F87171] rounded hover:bg-[#2A2A2A]"
-                          >
-                            <Trash2 size={14} />
-                          </button>
+
+                          <div className="flex items-center gap-1">
+                            <a
+                              href={shareUrl}
+                              title="Open shared view"
+                              className="p-1 text-[#8E8E8E] hover:text-white rounded hover:bg-[#2A2A2A]"
+                            >
+                              <ExternalLink size={13} />
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => onRevokeShare(share.id)}
+                              title="Revoke link"
+                              aria-label="Revoke link"
+                              className="p-1 text-[#8E8E8E] hover:text-[#F87171] rounded hover:bg-[#2A2A2A]"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
                         </div>
-                      </td>
-                    </tr>
+                      </div>
+                    </div>
                   );
                 })}
-              </tbody>
-            </table>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left min-w-[680px]">
+                  <thead>
+                    <tr className="h-[40px] border-b border-[#262626] text-[12px] font-medium text-[#A3A3A3]">
+                      <th className="py-2 pr-4">Shared item</th>
+                      <th className="w-32 py-2 pr-4">Access</th>
+                      <th className="w-24 py-2 pr-4">Views</th>
+                      <th className="w-40 py-2 pr-4">Created</th>
+                      <th className="w-40 text-right py-2">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {enriched.map(({ share, name, isFolder, category, variant }) => {
+                      const shareUrl = `${window.location.origin}/?share=${encodeURIComponent(share.token)}`;
+                      return (
+                        <tr
+                          key={share.id}
+                          className="h-[46px] border-b border-[#1E1E1E] hover:bg-[#1C1C1C] transition-colors"
+                        >
+                          <td className="pr-4 max-w-[280px]">
+                            <div className="flex items-center gap-3">
+                              {isFolder ? (
+                                <FolderGraphic variant={variant} size={19} />
+                              ) : (
+                                <FileTypeIcon category={category} name={name} size={18} />
+                              )}
+                              <span className="text-[13.5px] text-[#F2F2F2] truncate">{name}</span>
+                            </div>
+                          </td>
+                          <td className="pr-4">
+                            <button
+                              type="button"
+                              onClick={() => onTogglePublic(share)}
+                              className="inline-flex items-center gap-1.5 text-[12.5px] text-[#D4D4D4] hover:text-white"
+                            >
+                              {share.isPublic ? (
+                                <>
+                                  <Globe size={14} className="text-[#22C55E]" />
+                                  <span>Public link</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Lock size={14} className="text-[#9A9A9A]" />
+                                  <span>Paused</span>
+                                </>
+                              )}
+                            </button>
+                          </td>
+                          <td className="pr-4 text-[13px] text-[#B3B3B3] tabular-nums">
+                            {share.viewCount}
+                          </td>
+                          <td className="pr-4 text-[13px] text-[#B3B3B3] tabular-nums">
+                            {formatDateTime(share.createdAt)}
+                          </td>
+                          <td className="text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => copyShareUrl(share)}
+                                className="h-[28px] px-2.5 rounded-[4px] bg-[#262626] hover:bg-[#333333] text-[12px] text-white inline-flex items-center gap-1.5"
+                              >
+                                {copiedId === share.id ? (
+                                  <>
+                                    <Check size={13} className="text-[#22C55E]" />
+                                    <span>Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy size={13} />
+                                    <span>Copy</span>
+                                  </>
+                                )}
+                              </button>
+                              <a
+                                href={shareUrl}
+                                title="Open shared view"
+                                className="p-1.5 text-[#A3A3A3] hover:text-white rounded hover:bg-[#2A2A2A]"
+                              >
+                                <ExternalLink size={14} />
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => onRevokeShare(share.id)}
+                                title="Revoke link"
+                                aria-label="Revoke share link"
+                                className="p-1.5 text-[#8E8E8E] hover:text-[#F87171] rounded hover:bg-[#2A2A2A]"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
+
+      {onShareFolder && onShareFile && (
+        <SharePickerModal
+          open={pickerOpen}
+          folders={folders}
+          files={files}
+          onClose={() => setPickerOpen(false)}
+          onShareFolder={onShareFolder}
+          onShareFile={onShareFile}
+        />
+      )}
     </div>
   );
 }

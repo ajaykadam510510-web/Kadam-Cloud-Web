@@ -4,6 +4,7 @@ import {
   BellOff,
   ChevronDown,
   Cloud,
+  FolderPlus,
   Grip,
   Home,
   Image as ImageIcon,
@@ -13,6 +14,7 @@ import {
   Search,
   Settings,
   Share2,
+  Upload,
   UserSquare2,
   X,
 } from 'lucide-react';
@@ -38,27 +40,34 @@ interface TopHeaderProps {
   onRefreshWorkspace: () => void;
   onOpenNotificationSettings: () => void;
   onSignOut: () => void;
+  showCompactDriveActions?: boolean;
+  showCompactNewFolder?: boolean;
+  onCompactUpload?: () => void;
+  onCompactNewFolder?: () => void;
+  showCompactEmptyBin?: boolean;
+  onCompactEmptyBin?: () => void;
 }
 
 const PAGE_SCOPE_LABELS: Record<AppPage, string> = {
   home: 'Home',
   drive: 'Cloud drive',
+  media: 'Media',
   photos: 'Photos',
   videos: 'Videos',
   albums: 'Albums',
   playlists: 'Playlists',
-  shared: 'Shared files',
+  shared: 'Shared items',
   recents: 'Recents',
   favourites: 'Favourites',
-  bin: 'Recycle bin',
+  bin: 'Rubbish bin',
   profile: 'Profile',
   settings: 'Settings',
 };
 
 const APP_LAUNCHER_ITEMS: { id: AppPage; label: string; icon: typeof Cloud }[] = [
   { id: 'drive', label: 'Drive', icon: Cloud },
-  { id: 'photos', label: 'Photos', icon: ImageIcon },
-  { id: 'shared', label: 'Shared', icon: Share2 },
+  { id: 'media', label: 'Media', icon: ImageIcon },
+  { id: 'shared', label: 'Shared items', icon: Share2 },
   { id: 'home', label: 'Dashboard', icon: Home },
 ];
 
@@ -79,6 +88,12 @@ export function TopHeader({
   onRefreshWorkspace,
   onOpenNotificationSettings,
   onSignOut,
+  showCompactDriveActions = false,
+  showCompactNewFolder = false,
+  onCompactUpload,
+  onCompactNewFolder,
+  showCompactEmptyBin = false,
+  onCompactEmptyBin,
 }: TopHeaderProps) {
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -139,6 +154,45 @@ export function TopHeader({
         >
           <Menu size={20} />
         </button>
+
+        {/* Compact Upload / New Folder Buttons when Drive Toolbar is Collapsed */}
+        {showCompactDriveActions && (
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onCompactUpload}
+              title="Upload"
+              aria-label="Upload files"
+              className="w-[36px] h-[36px] rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] flex items-center justify-center transition-colors shrink-0"
+            >
+              <Upload size={16} strokeWidth={2.2} />
+            </button>
+            {showCompactNewFolder && (
+              <button
+                type="button"
+                onClick={onCompactNewFolder}
+                title="New folder"
+                aria-label="New folder"
+                className="w-[36px] h-[36px] rounded-[4px] bg-[#2B2B2B] hover:bg-[#383838] text-white flex items-center justify-center transition-colors shrink-0"
+              >
+                <FolderPlus size={16} strokeWidth={2} />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Compact Empty Rubbish bin button when Rubbish bin toolbar is collapsed */}
+        {showCompactEmptyBin && (
+          <button
+            type="button"
+            onClick={onCompactEmptyBin}
+            title="Empty Rubbish bin"
+            aria-label="Empty Rubbish bin"
+            className="w-[36px] h-[36px] rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] flex items-center justify-center transition-colors shrink-0"
+          >
+            <X size={16} strokeWidth={2.2} />
+          </button>
+        )}
 
         {/* Search Input matching screenshot (hidden on Dashboard & Settings) */}
         {activePage !== 'home' && activePage !== 'settings' && (

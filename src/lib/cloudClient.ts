@@ -11,6 +11,7 @@ import {
   ViewMode,
 } from '../types/cloud';
 import { detectFileCategory } from './format';
+import { isHeicLikeNameOrMime } from './heicPreview';
 import { validateAvatarObjectPath } from './avatarPath';
 import {
   buildFolderMap,
@@ -19,6 +20,8 @@ import {
   getDisplayFileName,
   getDisplayFolderName,
   hasTrashedNamePrefix,
+  isDirectlyTrashedFolder,
+  isFileTrashed,
   isFolderIdTrashed,
   makeTrashedName,
   normalizeStoragePath,
@@ -44,6 +47,15 @@ export function mapFolderRow(r: Record<string, any>): CloudFolder {
 
 export function mapFileRow(r: Record<string, any>): CloudFile {
   const trashMeta = detectRowTrashMetadata(r);
+  const effectiveName = trashMeta.originalName || r.name || '';
+  const inferredCategory = detectFileCategory(r.mime_type || '', effectiveName);
+  const category =
+    !r.category ||
+    r.category === 'other' ||
+    isHeicLikeNameOrMime(effectiveName, r.mime_type || '')
+      ? inferredCategory
+      : r.category;
+
   return {
     id: r.id,
     userId: r.user_id,
@@ -53,7 +65,7 @@ export function mapFileRow(r: Record<string, any>): CloudFile {
     storagePath: r.storage_path,
     mimeType: r.mime_type,
     sizeBytes: Number(r.size_bytes || 0),
-    category: r.category,
+    category,
     isFavorite: Boolean(r.is_favorite),
     deletedAt: trashMeta.deletedAt,
     isTrashed: trashMeta.isTrashed,
@@ -1487,6 +1499,90 @@ class CloudClient {
       updates.status = 'active';
     }
     await this.updateRowWithSchemaFallback('files', file.id, updates);
+  }
+
+  async copyFileToFolder(
+    userId: string,
+    file: CloudFile,
+    targetFolderId: string | null
+  ): Promise<CloudFile> {
+    const cfg = await this.init();
+    const sb = this.getSupabase();
+    const cleanSourcePath = normalizeStoragePath(file.storagePath, cfg.storageBucket);
+    const displayName = getDisplayFileName(file) || 'file';
+    const safeName = displayName.replace(/[^\w.\- ()]/g, '_');
+    const destPath = `${userId}/${crypto.randomUUID()}-${safeName}`;
+
+    if (cleanSourcePath) {
+      const { error: copyErr } = await sb.storage
+        .from(cfg.storageBucket)
+        .copy(cleanSourcePath, destPath);
+      if (copyErr) throw new Error(copyErr.message);
+    }
+
+    let copyName = displayName;
+    if (file.folderId === targetFolderId) {
+      const dotIdx = displayName.lastIndexOf('.');
+      copyName =
+        dotIdx > 0
+          ? `${displayName.slice(0, dotIdx)} (copy)${displayName.slice(dotIdx)}`
+          : `${displayName} (copy)`;
+    }
+
+    const { data, error } = await sb
+      .from('files')
+      .insert({
+        user_id: userId,
+        folder_id: targetFolderId,
+        name: copyName,
+        storage_path: destPath,
+        mime_type: file.mimeType,
+        size_bytes: file.sizeBytes,
+        category: file.category,
+      })
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    this.recordColumns('files', [data]);
+    return mapFileRow(data);
+  }
+
+  async copyFolderToFolder(
+    userId: string,
+    folder: CloudFolder,
+    targetParentId: string | null,
+    allFolders: CloudFolder[],
+    allFiles: CloudFile[]
+  ): Promise<void> {
+    if (targetParentId) {
+      const disallowed = collectDescendantFolderIds([folder.id], allFolders);
+      if (disallowed.has(targetParentId)) {
+        throw new Error('Cannot copy a folder into itself or one of its subfolders.');
+      }
+    }
+
+    const displayName = getDisplayFolderName(folder) || 'Folder';
+    const nextName = folder.parentId === targetParentId ? `${displayName} (copy)` : displayName;
+    const createdFolder = await this.createFolder(
+      userId,
+      nextName,
+      targetParentId,
+      folder.iconVariant
+    );
+
+    const directFiles = allFiles.filter(
+      (f) => f.folderId === folder.id && !isFileTrashed(f)
+    );
+    for (const file of directFiles) {
+      await this.copyFileToFolder(userId, file, createdFolder.id);
+    }
+
+    const childFolders = allFolders.filter(
+      (sub) => sub.parentId === folder.id && !isDirectlyTrashedFolder(sub)
+    );
+    for (const sub of childFolders) {
+      await this.copyFolderToFolder(userId, sub, createdFolder.id, allFolders, allFiles);
+    }
   }
 
   async deleteFilePermanently(file: CloudFile): Promise<void> {

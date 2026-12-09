@@ -53,7 +53,11 @@ export function formatCategoryLabel(category: FileCategory | 'folder'): string {
 
 export function detectFileCategory(mimeType: string, name: string): FileCategory {
   const lower = name.toLowerCase();
-  if (mimeType.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp|heic)$/.test(lower)) {
+  const mime = (mimeType || '').toLowerCase();
+  if (
+    mime.startsWith('image/') ||
+    /\.(png|jpe?g|gif|webp|svg|bmp|heic|heif|avif)$/.test(lower)
+  ) {
     return 'image';
   }
   if (mimeType.startsWith('video/') || /\.(mp4|webm|mov|mkv|avi)$/.test(lower)) {
