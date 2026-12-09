@@ -4,13 +4,17 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
+  ChevronsUpDown,
   CircleArrowDown,
   Film,
+  FolderOpen,
+  FolderPlus,
   Heart,
   Image as ImageIcon,
-  ImagePlus,
+  Info,
   Link2,
   Minus,
+  MoreVertical,
   Play,
   Plus,
   Trash2,
@@ -18,7 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { CloudFile, CloudFolder, ViewMode } from '../types/cloud';
-import { formatBytes } from '../lib/format';
+import { formatBytes, formatCategoryLabel, formatDateTime } from '../lib/format';
 import { cloudClient } from '../lib/cloudClient';
 import {
   buildFolderMap,
@@ -32,6 +36,7 @@ import { isHeicLikeFile, useResolvedImageUrl } from '../lib/heicPreview';
 
 type TimelineGranularity = 'years' | 'months' | 'all';
 type MediaTypeFilter = 'all' | 'image' | 'video';
+type MediaSortKey = 'date_taken' | 'date_updated' | 'name' | 'size';
 
 const PREFS_STORAGE_KEY = 'kadam_media_timeline_prefs_v1';
 
@@ -51,6 +56,8 @@ interface MediaViewProps {
   onBulkTrash?: (files: CloudFile[]) => Promise<void>;
   onBulkFavorite?: (files: CloudFile[], isFavorite: boolean) => Promise<void>;
   onAddToCollection: (file: CloudFile) => void;
+  onAddToCollectionMany?: (files: CloudFile[]) => void;
+  onOpenFolderInDrive?: (folderId: string | null) => void;
 }
 
 function MediaThumbnail({ file }: { file: CloudFile }) {
@@ -182,10 +189,14 @@ export function MediaView({
   onBulkTrash,
   onBulkFavorite,
   onAddToCollection,
+  onAddToCollectionMany,
+  onOpenFolderInDrive,
 }: MediaViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const sortMenuRef = useRef<HTMLDivElement>(null);
   const groupRefs = useRef<Record<string, HTMLElement | null>>({});
+  const lastClickedIdRef = useRef<string | null>(null);
 
   const initialPrefs = useMemo(() => {
     try {
@@ -221,14 +232,16 @@ export function MediaView({
   const [granularity, setGranularity] = useState<TimelineGranularity>(
     initialPrefs.remember && initialPrefs.granularity ? initialPrefs.granularity : 'all'
   );
+  const [sortKey, setSortKey] = useState<MediaSortKey>('date_taken');
   const [sortDesc, setSortDesc] = useState(true);
   const [zoomLevel, setZoomLevel] = useState<number>(
     initialPrefs.remember && typeof initialPrefs.zoomLevel === 'number'
       ? Math.min(5, Math.max(1, initialPrefs.zoomLevel))
       : 3
   );
-  const [openMenu, setOpenMenu] = useState<'location' | 'type' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'location' | 'type' | 'more' | 'sort' | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [infoOpen, setInfoOpen] = useState(false);
   const [hoveredScrubberKey, setHoveredScrubberKey] = useState<string | null>(null);
 
   useEffect(() => {
@@ -258,7 +271,10 @@ export function MediaView({
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const inDropdown = dropdownRef.current?.contains(target);
+      const inSort = sortMenuRef.current?.contains(target);
+      if (!inDropdown && !inSort) {
         setOpenMenu(null);
       }
     };
@@ -302,10 +318,34 @@ export function MediaView({
       })
       .filter((f) => (!q ? true : getDisplayFileName(f).toLowerCase().includes(q)))
       .sort((a, b) => {
-        const diff = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-        return sortDesc ? -diff : diff;
+        let cmp = 0;
+        if (sortKey === 'name') {
+          cmp = getDisplayFileName(a).localeCompare(getDisplayFileName(b));
+        } else if (sortKey === 'size') {
+          cmp = a.sizeBytes - b.sizeBytes;
+        } else if (sortKey === 'date_updated') {
+          cmp = new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime();
+        } else {
+          cmp = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+        }
+        return sortDesc ? -cmp : cmp;
       });
-  }, [files, folderMap, activeFolders, locationFilter, typeFilter, searchQuery, sortDesc]);
+  }, [files, folderMap, activeFolders, locationFilter, typeFilter, searchQuery, sortKey, sortDesc]);
+
+  useEffect(() => {
+    const validIds = new Set(items.map((f) => f.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      if (next.size === 0) setInfoOpen(false);
+      return changed ? next : prev;
+    });
+  }, [items]);
 
   const groups = useMemo(() => {
     const map = new Map<
@@ -313,7 +353,8 @@ export function MediaView({
       { key: string; label: string; year: number; monthLabel: string; files: CloudFile[] }
     >();
     for (const file of items) {
-      const meta = getGroupMeta(file.createdAt, granularity);
+      const iso = sortKey === 'date_updated' ? file.updatedAt : file.createdAt;
+      const meta = getGroupMeta(iso, granularity);
       const existing = map.get(meta.key);
       if (existing) {
         existing.files.push(file);
@@ -322,7 +363,7 @@ export function MediaView({
       }
     }
     return Array.from(map.values());
-  }, [items, granularity]);
+  }, [items, granularity, sortKey]);
 
   const scrubberMarkers = useMemo(() => {
     const seenYears = new Set<number>();
@@ -350,6 +391,13 @@ export function MediaView({
   const allSelectedFav =
     selectedFiles.length > 0 && selectedFiles.every((f) => f.isFavorite);
 
+  const clearSelection = () => {
+    setSelectedIds(new Set());
+    setInfoOpen(false);
+    setOpenMenu((m) => (m === 'more' ? null : m));
+    lastClickedIdRef.current = null;
+  };
+
   const toggleGroupSelect = (groupFiles: CloudFile[]) => {
     const allChecked = groupFiles.every((f) => selectedIds.has(f.id));
     setSelectedIds((prev) => {
@@ -358,17 +406,49 @@ export function MediaView({
         if (allChecked) next.delete(f.id);
         else next.add(f.id);
       }
+      if (next.size === 0) setInfoOpen(false);
       return next;
     });
   };
 
-  const toggleItemSelect = (id: string) => {
+  const toggleItemSelect = (id: string, shiftKey = false) => {
+    if (shiftKey && lastClickedIdRef.current) {
+      const a = items.findIndex((f) => f.id === lastClickedIdRef.current);
+      const b = items.findIndex((f) => f.id === id);
+      if (a >= 0 && b >= 0) {
+        const [start, end] = a < b ? [a, b] : [b, a];
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          for (let i = start; i <= end; i += 1) {
+            next.add(items[i].id);
+          }
+          return next;
+        });
+        lastClickedIdRef.current = id;
+        return;
+      }
+    }
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
+      if (next.size === 0) setInfoOpen(false);
       return next;
     });
+    lastClickedIdRef.current = id;
+  };
+
+  const handleBulkAddToAlbum = () => {
+    if (selectedFiles.length === 0) return;
+    if (selectedFiles.length === 1) {
+      onAddToCollection(selectedFiles[0]);
+      return;
+    }
+    if (onAddToCollectionMany) {
+      onAddToCollectionMany(selectedFiles);
+      return;
+    }
+    onAddToCollection(selectedFiles[0]);
   };
 
   const gridColsClass =
@@ -392,6 +472,30 @@ export function MediaView({
   const typeLabel =
     typeFilter === 'all' ? 'Type' : typeFilter === 'image' ? 'Images' : 'Videos';
 
+  const sortLabel =
+    sortKey === 'date_taken'
+      ? 'Date taken'
+      : sortKey === 'date_updated'
+        ? 'Date modified'
+        : sortKey === 'name'
+          ? 'Name'
+          : 'Size';
+
+  const getFolderLocationLabel = (folderId: string | null) => {
+    if (!folderId) return 'Cloud drive';
+    const parts: string[] = [];
+    let cur: string | null = folderId;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const folder = folderMap.get(cur);
+      if (!folder) break;
+      parts.unshift(folder.name);
+      cur = folder.parentId;
+    }
+    return parts.length > 0 ? `Cloud drive / ${parts.join(' / ')}` : 'Cloud drive';
+  };
+
   return (
     <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-3 pb-6 relative">
       <input
@@ -407,156 +511,314 @@ export function MediaView({
         }}
       />
 
-      {/* Top Filter Pills + Years / Months / All Segmented Toggle */}
-      <div className="flex items-center justify-between gap-3 mb-3 flex-wrap" ref={dropdownRef}>
-        <div className="flex items-center gap-2 flex-wrap">
-          {/* Location Dropdown */}
-          <div className="relative">
+      {/* Top Bar: Selection Action Bar (when items selected) OR Filter Pills + Right Years/Months/All Switch */}
+      <div className="flex items-center justify-between gap-3 mb-3 flex-wrap min-h-[34px]" ref={dropdownRef}>
+        {selectedIds.size > 0 ? (
+          <div className="flex items-center gap-1 flex-wrap">
+            <div className="h-[30px] pl-3.5 pr-2 rounded-full bg-[#7A1C21] text-white text-[13px] font-semibold inline-flex items-center gap-2 tabular-nums">
+              <span>
+                {selectedIds.size} selected · {formatBytes(selectedTotalBytes)}
+              </span>
+              <button
+                type="button"
+                onClick={clearSelection}
+                aria-label="Clear selection"
+                className="p-0.5 rounded-full hover:bg-black/25 transition-colors"
+              >
+                <X size={13} strokeWidth={2.3} />
+              </button>
+            </div>
+
+            <span className="h-5 w-px bg-[#2E2E2E] mx-2 hidden sm:inline-block" />
+
             <button
               type="button"
-              onClick={() => setOpenMenu((m) => (m === 'location' ? null : 'location'))}
-              className={`h-[30px] px-3.5 rounded-full text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                locationFilter !== 'all'
-                  ? 'bg-[#3A3A3A] text-white'
-                  : 'bg-[#262626] hover:bg-[#323232] text-[#E5E5E5]'
-              }`}
+              onClick={() => selectedFiles.forEach((f) => onDownloadFile(f))}
+              title="Download selected"
+              aria-label="Download selected"
+              className="p-1.5 rounded text-[#D4D4D4] hover:bg-[#242424] hover:text-white transition-colors"
             >
-              <span>{locationLabel}</span>
-              <ChevronDown size={14} className="text-[#A3A3A3]" />
+              <CircleArrowDown size={18} strokeWidth={1.75} />
             </button>
 
-            {openMenu === 'location' && (
-              <div className="absolute left-0 mt-1.5 w-60 bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-2 z-40">
-                <p className="px-4 py-1.5 text-[12px] font-semibold text-white">Location</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLocationFilter('all');
-                    setOpenMenu(null);
-                  }}
-                  className={`w-full px-4 py-2 text-left text-[13px] hover:bg-[#2A2A2A] flex items-center justify-between ${
-                    locationFilter === 'all' ? 'text-white font-semibold bg-[#252525]' : 'text-[#D4D4D4]'
-                  }`}
-                >
-                  <span>All locations</span>
-                  {locationFilter === 'all' && <Check size={14} />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLocationFilter('root');
-                    setOpenMenu(null);
-                  }}
-                  className={`w-full px-4 py-2 text-left text-[13px] hover:bg-[#2A2A2A] flex items-center justify-between ${
-                    locationFilter === 'root' ? 'text-white font-semibold bg-[#252525]' : 'text-[#D4D4D4]'
-                  }`}
-                >
-                  <span>Cloud drive</span>
-                  {locationFilter === 'root' && <Check size={14} />}
-                </button>
-                {locationOptions.map((folder) => (
+            <button
+              type="button"
+              onClick={handleBulkAddToAlbum}
+              title="Add to album"
+              aria-label="Add to album"
+              className="p-1.5 rounded text-[#D4D4D4] hover:bg-[#242424] hover:text-white transition-colors"
+            >
+              <FolderPlus size={18} strokeWidth={1.75} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setInfoOpen((v) => !v)}
+              title="Info"
+              aria-label="Toggle selection info"
+              className={`p-1.5 rounded transition-colors ${
+                infoOpen
+                  ? 'bg-[#2C2C2C] text-white'
+                  : 'text-[#D4D4D4] hover:bg-[#242424] hover:text-white'
+              }`}
+            >
+              <Info size={18} strokeWidth={1.75} />
+            </button>
+
+            <button
+              type="button"
+              onClick={async () => {
+                if (onBulkTrash) {
+                  await onBulkTrash(selectedFiles);
+                } else {
+                  for (const f of selectedFiles) onTrashFile(f);
+                }
+                clearSelection();
+              }}
+              title="Move to Rubbish bin"
+              aria-label="Move to Rubbish bin"
+              className="p-1.5 rounded text-[#D4D4D4] hover:bg-[#242424] hover:text-[#F87171] transition-colors"
+            >
+              <Trash2 size={18} strokeWidth={1.75} />
+            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setOpenMenu((m) => (m === 'more' ? null : 'more'))}
+                title="More actions"
+                aria-label="More actions"
+                className={`p-1.5 rounded transition-colors ${
+                  openMenu === 'more'
+                    ? 'bg-[#2C2C2C] text-white'
+                    : 'text-[#D4D4D4] hover:bg-[#242424] hover:text-white'
+                }`}
+              >
+                <MoreVertical size={18} strokeWidth={1.75} />
+              </button>
+
+              {openMenu === 'more' && (
+                <div className="absolute left-0 mt-1.5 w-52 bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-1.5 z-40 text-[13px]">
                   <button
-                    key={folder.id}
+                    type="button"
+                    onClick={async () => {
+                      setOpenMenu(null);
+                      const next = !allSelectedFav;
+                      if (onBulkFavorite) {
+                        await onBulkFavorite(selectedFiles, next);
+                      } else {
+                        for (const f of selectedFiles) {
+                          if (f.isFavorite !== next) onToggleFavorite(f);
+                        }
+                      }
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2A2A2A] flex items-center gap-2.5"
+                  >
+                    <Heart size={14} className={allSelectedFav ? 'fill-white text-white' : ''} />
+                    <span>{allSelectedFav ? 'Remove from favourites' : 'Add to favourites'}</span>
+                  </button>
+                  {selectedFiles.length === 1 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onShareFile(selectedFiles[0]);
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2A2A2A] flex items-center gap-2.5"
+                      >
+                        <Link2 size={14} />
+                        <span>Share link</span>
+                      </button>
+                      {onOpenFolderInDrive && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenMenu(null);
+                            onOpenFolderInDrive(selectedFiles[0].folderId);
+                          }}
+                          className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2A2A2A] flex items-center gap-2.5"
+                        >
+                          <FolderOpen size={14} />
+                          <span>Show in Cloud drive</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                  <button
                     type="button"
                     onClick={() => {
-                      setLocationFilter(folder.id);
+                      setSelectedIds(new Set(items.map((f) => f.id)));
                       setOpenMenu(null);
                     }}
-                    className={`w-full px-4 py-2 text-left text-[13px] hover:bg-[#2A2A2A] flex items-center justify-between gap-2 ${
-                      locationFilter === folder.id
-                        ? 'text-white font-semibold bg-[#252525]'
-                        : 'text-[#D4D4D4]'
-                    }`}
+                    className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2A2A2A] flex items-center gap-2.5"
                   >
-                    <span className="truncate">{folder.name}</span>
-                    {locationFilter === folder.id && <Check size={14} className="shrink-0" />}
+                    <Check size={14} />
+                    <span>Select all ({items.length})</span>
                   </button>
-                ))}
-                <div className="my-1.5 border-t border-[#2E2E2E]" />
-                <button
-                  type="button"
-                  onClick={() => setRememberPrefs((v) => !v)}
-                  className="w-full px-4 py-2 text-left text-[13px] text-[#E5E5E5] hover:bg-[#2A2A2A] flex items-center justify-between"
-                >
-                  <span>Remember preferences</span>
-                  <span
-                    className={`w-4 h-4 rounded-[3px] border flex items-center justify-center ${
-                      rememberPrefs ? 'bg-white border-white text-[#141414]' : 'border-[#737373]'
+                  <div className="my-1 border-t border-[#2E2E2E]" />
+                  <button
+                    type="button"
+                    onClick={clearSelection}
+                    className="w-full px-3.5 py-2 text-left text-[#A3A3A3] hover:bg-[#2A2A2A] flex items-center gap-2.5"
+                  >
+                    <X size={14} />
+                    <span>Clear selection</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* Location Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setOpenMenu((m) => (m === 'location' ? null : 'location'))}
+                className={`h-[30px] px-3.5 rounded-full text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  locationFilter !== 'all'
+                    ? 'bg-[#3A3A3A] text-white'
+                    : 'bg-[#262626] hover:bg-[#323232] text-[#E5E5E5]'
+                }`}
+              >
+                <span>{locationLabel}</span>
+                <ChevronDown size={14} className="text-[#A3A3A3]" />
+              </button>
+
+              {openMenu === 'location' && (
+                <div className="absolute left-0 mt-1.5 w-60 bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-2 z-40">
+                  <p className="px-4 py-1.5 text-[12px] font-semibold text-white">Location</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocationFilter('all');
+                      setOpenMenu(null);
+                    }}
+                    className={`w-full px-4 py-2 text-left text-[13px] hover:bg-[#2A2A2A] flex items-center justify-between ${
+                      locationFilter === 'all' ? 'text-white font-semibold bg-[#252525]' : 'text-[#D4D4D4]'
                     }`}
                   >
-                    {rememberPrefs && <Check size={11} strokeWidth={3} />}
-                  </span>
-                </button>
-              </div>
-            )}
-          </div>
+                    <span>All locations</span>
+                    {locationFilter === 'all' && <Check size={14} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocationFilter('root');
+                      setOpenMenu(null);
+                    }}
+                    className={`w-full px-4 py-2 text-left text-[13px] hover:bg-[#2A2A2A] flex items-center justify-between ${
+                      locationFilter === 'root' ? 'text-white font-semibold bg-[#252525]' : 'text-[#D4D4D4]'
+                    }`}
+                  >
+                    <span>Cloud drive</span>
+                    {locationFilter === 'root' && <Check size={14} />}
+                  </button>
+                  {locationOptions.map((folder) => (
+                    <button
+                      key={folder.id}
+                      type="button"
+                      onClick={() => {
+                        setLocationFilter(folder.id);
+                        setOpenMenu(null);
+                      }}
+                      className={`w-full px-4 py-2 text-left text-[13px] hover:bg-[#2A2A2A] flex items-center justify-between gap-2 ${
+                        locationFilter === folder.id
+                          ? 'text-white font-semibold bg-[#252525]'
+                          : 'text-[#D4D4D4]'
+                      }`}
+                    >
+                      <span className="truncate">{folder.name}</span>
+                      {locationFilter === folder.id && <Check size={14} className="shrink-0" />}
+                    </button>
+                  ))}
+                  <div className="my-1.5 border-t border-[#2E2E2E]" />
+                  <button
+                    type="button"
+                    onClick={() => setRememberPrefs((v) => !v)}
+                    className="w-full px-4 py-2 text-left text-[13px] text-[#E5E5E5] hover:bg-[#2A2A2A] flex items-center justify-between"
+                  >
+                    <span>Remember preferences</span>
+                    <span
+                      className={`w-4 h-4 rounded-[3px] border flex items-center justify-center ${
+                        rememberPrefs ? 'bg-white border-white text-[#141414]' : 'border-[#737373]'
+                      }`}
+                    >
+                      {rememberPrefs && <Check size={11} strokeWidth={3} />}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
 
-          {/* Type Dropdown */}
-          <div className="relative">
+            {/* Type Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setOpenMenu((m) => (m === 'type' ? null : 'type'))}
+                className={`h-[30px] px-3.5 rounded-full text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  typeFilter !== 'all'
+                    ? 'bg-[#3A3A3A] text-white'
+                    : 'bg-[#262626] hover:bg-[#323232] text-[#E5E5E5]'
+                }`}
+              >
+                <span>{typeLabel}</span>
+                <ChevronDown size={14} className="text-[#A3A3A3]" />
+              </button>
+
+              {openMenu === 'type' && (
+                <div className="absolute left-0 mt-1.5 w-48 bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-2 z-40">
+                  <p className="px-4 py-1.5 text-[12px] font-semibold text-white">Type</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTypeFilter((prev) => (prev === 'image' ? 'all' : 'image'));
+                      setOpenMenu(null);
+                    }}
+                    className={`w-full px-4 py-2 text-left text-[13px] hover:bg-[#2A2A2A] flex items-center justify-between ${
+                      typeFilter === 'image' ? 'text-white font-semibold bg-[#252525]' : 'text-[#D4D4D4]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <ImageIcon size={15} />
+                      <span>Images</span>
+                    </span>
+                    {typeFilter === 'image' && <Check size={14} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTypeFilter((prev) => (prev === 'video' ? 'all' : 'video'));
+                      setOpenMenu(null);
+                    }}
+                    className={`w-full px-4 py-2 text-left text-[13px] hover:bg-[#2A2A2A] flex items-center justify-between ${
+                      typeFilter === 'video' ? 'text-white font-semibold bg-[#252525]' : 'text-[#D4D4D4]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Film size={15} />
+                      <span>Videos</span>
+                    </span>
+                    {typeFilter === 'video' && <Check size={14} />}
+                  </button>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
-              onClick={() => setOpenMenu((m) => (m === 'type' ? null : 'type'))}
-              className={`h-[30px] px-3.5 rounded-full text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                typeFilter !== 'all'
-                  ? 'bg-[#3A3A3A] text-white'
-                  : 'bg-[#262626] hover:bg-[#323232] text-[#E5E5E5]'
-              }`}
+              onClick={() => fileInputRef.current?.click()}
+              className="h-[30px] px-3 rounded-full bg-[#262626] hover:bg-[#323232] text-[#E5E5E5] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
-              <span>{typeLabel}</span>
-              <ChevronDown size={14} className="text-[#A3A3A3]" />
+              <Upload size={13} />
+              <span>Upload</span>
             </button>
-
-            {openMenu === 'type' && (
-              <div className="absolute left-0 mt-1.5 w-48 bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-2 z-40">
-                <p className="px-4 py-1.5 text-[12px] font-semibold text-white">Type</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTypeFilter((prev) => (prev === 'image' ? 'all' : 'image'));
-                    setOpenMenu(null);
-                  }}
-                  className={`w-full px-4 py-2 text-left text-[13px] hover:bg-[#2A2A2A] flex items-center justify-between ${
-                    typeFilter === 'image' ? 'text-white font-semibold bg-[#252525]' : 'text-[#D4D4D4]'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <ImageIcon size={15} />
-                    <span>Images</span>
-                  </span>
-                  {typeFilter === 'image' && <Check size={14} />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTypeFilter((prev) => (prev === 'video' ? 'all' : 'video'));
-                    setOpenMenu(null);
-                  }}
-                  className={`w-full px-4 py-2 text-left text-[13px] hover:bg-[#2A2A2A] flex items-center justify-between ${
-                    typeFilter === 'video' ? 'text-white font-semibold bg-[#252525]' : 'text-[#D4D4D4]'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Film size={15} />
-                    <span>Videos</span>
-                  </span>
-                  {typeFilter === 'video' && <Check size={14} />}
-                </button>
-              </div>
-            )}
           </div>
-
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="h-[30px] px-3 rounded-full bg-[#262626] hover:bg-[#323232] text-[#E5E5E5] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-          >
-            <Upload size={13} />
-            <span>Upload</span>
-          </button>
-        </div>
+        )}
 
         {/* Right Years / Months / All Segmented Switch */}
-        <div className="inline-flex items-center rounded-full bg-[#222222] p-0.5 border border-[#2C2C2C]">
+        <div className="inline-flex items-center rounded-full bg-[#222222] p-0.5 border border-[#2C2C2C] ml-auto">
           {(
             [
               ['years', 'Years'],
@@ -583,94 +845,59 @@ export function MediaView({
         </div>
       </div>
 
-      {/* Sub-toolbar: Date taken sort (or selection actions) + Zoom - / + */}
-      <div className="flex items-center justify-between gap-3 mb-3 min-h-[32px]">
-        {selectedIds.size > 0 ? (
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <div className="h-[28px] pl-3 pr-2 rounded-full bg-[#7A1B22] text-white text-[12px] font-semibold inline-flex items-center gap-2 tabular-nums">
-              <span>
-                {selectedIds.size} selected · {formatBytes(selectedTotalBytes)}
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedIds(new Set())}
-                aria-label="Clear selection"
-                className="p-0.5 rounded-full hover:bg-black/25"
-              >
-                <X size={12} />
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={() => selectedFiles.forEach((f) => onDownloadFile(f))}
-              title="Download selected"
-              className="p-1.5 rounded text-[#D4D4D4] hover:bg-[#242424] hover:text-white"
-            >
-              <CircleArrowDown size={17} />
-            </button>
-            {selectedFiles.length === 1 && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onShareFile(selectedFiles[0])}
-                  title="Share link"
-                  className="p-1.5 rounded text-[#D4D4D4] hover:bg-[#242424] hover:text-white"
-                >
-                  <Link2 size={17} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onAddToCollection(selectedFiles[0])}
-                  title="Add to collection"
-                  className="p-1.5 rounded text-[#D4D4D4] hover:bg-[#242424] hover:text-white"
-                >
-                  <ImagePlus size={17} />
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              onClick={async () => {
-                const next = !allSelectedFav;
-                if (onBulkFavorite) {
-                  await onBulkFavorite(selectedFiles, next);
-                } else {
-                  for (const f of selectedFiles) {
-                    if (f.isFavorite !== next) onToggleFavorite(f);
-                  }
-                }
-              }}
-              title={allSelectedFav ? 'Remove from favourites' : 'Favourite'}
-              className="p-1.5 rounded text-[#D4D4D4] hover:bg-[#242424] hover:text-white"
-            >
-              <Heart size={17} className={allSelectedFav ? 'fill-white text-white' : ''} />
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                if (onBulkTrash) {
-                  await onBulkTrash(selectedFiles);
-                } else {
-                  for (const f of selectedFiles) onTrashFile(f);
-                }
-                setSelectedIds(new Set());
-              }}
-              title="Move to Rubbish bin"
-              className="p-1.5 rounded text-[#D4D4D4] hover:bg-[#242424] hover:text-[#F87171]"
-            >
-              <Trash2 size={17} />
-            </button>
-          </div>
-        ) : (
+      {/* Sub-toolbar: Date taken sort + Zoom - / + */}
+      <div className="flex items-center justify-between gap-3 mb-3 min-h-[30px]">
+        <div className="relative flex items-center gap-1" ref={sortMenuRef}>
           <button
             type="button"
             onClick={() => setSortDesc((v) => !v)}
+            title={sortDesc ? 'Newest first (click to reverse)' : 'Oldest first (click to reverse)'}
             className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#A3A3A3] hover:text-white transition-colors"
           >
             {sortDesc ? <ArrowDown size={13} /> : <ArrowUp size={13} />}
-            <span>Date taken</span>
+            <span>{sortLabel}</span>
           </button>
-        )}
+          <button
+            type="button"
+            onClick={() => setOpenMenu((m) => (m === 'sort' ? null : 'sort'))}
+            aria-label="Choose sort field"
+            className="p-1 rounded text-[#8E8E8E] hover:text-white hover:bg-[#242424] transition-colors"
+          >
+            <ChevronsUpDown size={13} />
+          </button>
+
+          {openMenu === 'sort' && (
+            <div className="absolute left-0 top-full mt-1.5 w-44 bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-1.5 z-40 text-[12.5px]">
+              {(
+                [
+                  ['date_taken', 'Date taken'],
+                  ['date_updated', 'Date modified'],
+                  ['name', 'Name'],
+                  ['size', 'Size'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    if (sortKey === key) setSortDesc((v) => !v);
+                    else {
+                      setSortKey(key);
+                      setSortDesc(key !== 'name');
+                    }
+                    setOpenMenu(null);
+                  }}
+                  className={`w-full px-3.5 py-2 text-left hover:bg-[#2A2A2A] flex items-center justify-between ${
+                    sortKey === key ? 'text-white font-semibold bg-[#252525]' : 'text-[#D4D4D4]'
+                  }`}
+                >
+                  <span>{label}</span>
+                  {sortKey === key && <Check size={13} />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
         <div className="flex items-center gap-1 text-[#D4D4D4]">
           <button
@@ -694,9 +921,9 @@ export function MediaView({
         </div>
       </div>
 
-      {/* Main Timeline Body + Right Scrubber */}
+      {/* Main Timeline Body + Info Drawer + Right Scrubber */}
       <div className="flex-1 flex min-h-0 relative">
-        <div className="flex-1 overflow-y-auto pr-5 space-y-6">
+        <div className="flex-1 overflow-y-auto pr-4 space-y-6">
           {items.length === 0 ? (
             <div className="py-16 px-4 text-center border border-dashed border-[#2B2B2B] rounded-[6px]">
               <p className="text-[15px] font-semibold text-white mb-1">
@@ -720,6 +947,8 @@ export function MediaView({
             groups.map((group) => {
               const allGroupChecked =
                 group.files.length > 0 && group.files.every((f) => selectedIds.has(f.id));
+              const someGroupChecked =
+                !allGroupChecked && group.files.some((f) => selectedIds.has(f.id));
               return (
                 <section
                   key={group.key}
@@ -731,16 +960,20 @@ export function MediaView({
                     <button
                       type="button"
                       role="checkbox"
-                      aria-checked={allGroupChecked}
+                      aria-checked={allGroupChecked ? true : someGroupChecked ? 'mixed' : false}
                       aria-label={`Select all from ${group.label}`}
                       onClick={() => toggleGroupSelect(group.files)}
-                      className={`w-4 h-4 rounded-[2px] border flex items-center justify-center transition-colors ${
-                        allGroupChecked
+                      className={`w-4 h-4 rounded-[3px] border flex items-center justify-center transition-colors ${
+                        allGroupChecked || someGroupChecked
                           ? 'bg-white border-white text-[#141414]'
                           : 'border-[#666666] hover:border-white'
                       }`}
                     >
-                      {allGroupChecked && <Check size={11} strokeWidth={3} />}
+                      {allGroupChecked ? (
+                        <Check size={11} strokeWidth={3} />
+                      ) : someGroupChecked ? (
+                        <Minus size={11} strokeWidth={3} />
+                      ) : null}
                     </button>
                     <h2 className="text-[14px] font-semibold text-white">{group.label}</h2>
                     <span className="text-[12.5px] text-[#8E8E8E] tabular-nums">
@@ -755,9 +988,15 @@ export function MediaView({
                       return (
                         <div
                           key={file.id}
-                          onClick={() => onPreviewFile(file, items)}
+                          onClick={(e) => {
+                            if (e.ctrlKey || e.metaKey) {
+                              toggleItemSelect(file.id, e.shiftKey);
+                              return;
+                            }
+                            onPreviewFile(file, items);
+                          }}
                           className={`group relative aspect-square bg-[#161616] overflow-hidden cursor-pointer ${
-                            selected ? 'ring-2 ring-[#D91B23]' : ''
+                            selected ? 'ring-2 ring-inset ring-[#D91B23]' : ''
                           }`}
                         >
                           <MediaThumbnail file={file} />
@@ -769,13 +1008,13 @@ export function MediaView({
                             aria-label={`Select ${displayName}`}
                             onClick={(e) => {
                               e.stopPropagation();
-                              toggleItemSelect(file.id);
+                              toggleItemSelect(file.id, e.shiftKey);
                             }}
-                            className={`absolute top-2 left-2 w-4 h-4 rounded-[2px] border flex items-center justify-center transition-opacity ${
+                            className={`absolute top-2 left-2 w-[17px] h-[17px] rounded-[3px] border flex items-center justify-center transition-opacity ${
                               selected
-                                ? 'bg-white border-white text-[#141414] opacity-100'
+                                ? 'bg-white border-white text-[#141414] opacity-100 shadow'
                                 : selectedIds.size > 0
-                                  ? 'bg-black/60 border-[#D4D4D4] opacity-100'
+                                  ? 'bg-black/60 border-[#E5E5E5] opacity-100 hover:border-white'
                                   : 'bg-black/60 border-[#D4D4D4] opacity-0 group-hover:opacity-100 focus:opacity-100'
                             }`}
                           >
@@ -810,11 +1049,120 @@ export function MediaView({
           )}
         </div>
 
-        {/* Right Timeline Ruler Scrubber matching screenshot 214903 */}
+        {/* Selection Info Side Drawer */}
+        {infoOpen && selectedFiles.length > 0 && (
+          <aside className="hidden md:flex flex-col w-72 shrink-0 bg-[#181818] border-l border-[#2B2B2B] pl-4 pr-3 py-2 ml-2 overflow-y-auto">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-[14px] font-bold text-white">
+                {selectedFiles.length === 1 ? 'File info' : 'Selection info'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setInfoOpen(false)}
+                aria-label="Close info"
+                className="p-1 text-[#8E8E8E] hover:text-white"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {selectedFiles.length === 1 ? (
+              <div className="space-y-4">
+                <div className="aspect-square w-full rounded-[4px] overflow-hidden bg-[#111111] border border-[#2A2A2A]">
+                  <MediaThumbnail file={selectedFiles[0]} />
+                </div>
+                <p className="text-[13.5px] font-semibold text-white break-all">
+                  {getDisplayFileName(selectedFiles[0])}
+                </p>
+                <dl className="space-y-2.5 text-[12.5px]">
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-[#8E8E8E]">Type</dt>
+                    <dd className="text-[#E5E5E5]">{formatCategoryLabel(selectedFiles[0].category)}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-[#8E8E8E]">Size</dt>
+                    <dd className="text-[#E5E5E5] tabular-nums">
+                      {formatBytes(selectedFiles[0].sizeBytes)}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-[#8E8E8E]">Date taken</dt>
+                    <dd className="text-[#E5E5E5] tabular-nums text-right">
+                      {formatDateTime(selectedFiles[0].createdAt)}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-[#8E8E8E]">Last modified</dt>
+                    <dd className="text-[#E5E5E5] tabular-nums text-right">
+                      {formatDateTime(selectedFiles[0].updatedAt)}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-[#8E8E8E] shrink-0">Location</dt>
+                    <dd className="text-[#E5E5E5] text-right break-words">
+                      {getFolderLocationLabel(selectedFiles[0].folderId)}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+            ) : (
+              <dl className="space-y-3 text-[12.5px]">
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Items selected</dt>
+                  <dd className="text-white font-semibold tabular-nums">{selectedFiles.length}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Total size</dt>
+                  <dd className="text-white font-semibold tabular-nums">
+                    {formatBytes(selectedTotalBytes)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Images</dt>
+                  <dd className="text-[#E5E5E5] tabular-nums">
+                    {selectedFiles.filter((f) => f.category === 'image').length}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Videos</dt>
+                  <dd className="text-[#E5E5E5] tabular-nums">
+                    {selectedFiles.filter((f) => f.category === 'video').length}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Earliest</dt>
+                  <dd className="text-[#E5E5E5] tabular-nums text-right">
+                    {formatDateTime(
+                      selectedFiles.reduce(
+                        (min, f) =>
+                          new Date(f.createdAt).getTime() < new Date(min).getTime() ? f.createdAt : min,
+                        selectedFiles[0].createdAt
+                      )
+                    )}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Latest</dt>
+                  <dd className="text-[#E5E5E5] tabular-nums text-right">
+                    {formatDateTime(
+                      selectedFiles.reduce(
+                        (max, f) =>
+                          new Date(f.createdAt).getTime() > new Date(max).getTime() ? f.createdAt : max,
+                        selectedFiles[0].createdAt
+                      )
+                    )}
+                  </dd>
+                </div>
+              </dl>
+            )}
+          </aside>
+        )}
+
+        {/* Right Timeline Ruler Scrubber */}
         {scrubberMarkers.length > 0 && (
           <div
             aria-label="Timeline scrubber"
-            className="hidden sm:flex flex-col items-end justify-start py-1 pl-2 select-none shrink-0 relative"
+            className="hidden sm:flex flex-col items-end justify-start py-1 pl-2 pr-1 border-r border-[#2E2E2E] select-none shrink-0 relative"
           >
             {scrubberMarkers.map((marker) => {
               const hovered = hoveredScrubberKey === marker.key;
@@ -852,7 +1200,7 @@ export function MediaView({
                           ? 'w-4 bg-white'
                           : marker.yearLabel
                             ? 'w-3 bg-[#7A7A7A]'
-                            : 'w-2 bg-[#4A4A4A] group-hover/tick:bg-[#A3A3A3]'
+                            : 'w-2.5 bg-[#4A4A4A] group-hover/tick:bg-[#A3A3A3]'
                       }`}
                     />
                   </button>

@@ -7,6 +7,7 @@ export type AppPage =
   | 'albums'
   | 'playlists'
   | 'shared'
+  | 'devices'
   | 'recents'
   | 'favourites'
   | 'bin'
@@ -37,6 +38,21 @@ export interface CloudNote {
   id: string;
   text: string;
   createdAt: string;
+}
+
+export interface CloudDeviceEntry {
+  id: string;
+  name: string;
+  platform: 'android' | 'desktop' | 'ios' | 'tablet';
+  kind: 'backup' | 'sync';
+  folderId: string | null;
+  folderIds?: string[];
+  folderStatuses?: Record<string, 'active' | 'offline' | 'disabled'>;
+  folderKinds?: Record<string, 'backup' | 'sync' | 'camera'>;
+  status: 'active' | 'attention' | 'paused';
+  attentionNote?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface UserPreferences {
@@ -87,6 +103,8 @@ export interface UserPreferences {
   soundNotifications?: boolean;
   contacts?: CloudContact[];
   notes?: CloudNote[];
+  devices?: CloudDeviceEntry[];
+  dismissedDeviceFolderIds?: string[];
 }
 
 export interface UserProfile {

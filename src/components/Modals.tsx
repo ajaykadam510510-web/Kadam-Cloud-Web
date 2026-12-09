@@ -947,29 +947,48 @@ export function CollectionPickerModal({
   onClose,
   onSelectAlbum,
   onSelectPlaylist,
+  onSelectAlbumMany,
+  onSelectPlaylistMany,
 }: {
-  target: { kind: 'album' | 'playlist'; file: CloudFile } | null;
+  target: { kind: 'album' | 'playlist'; file?: CloudFile; files?: CloudFile[] } | null;
   albums: Album[];
   playlists: Playlist[];
   onClose: () => void;
   onSelectAlbum: (albumId: string, fileId: string) => Promise<void>;
   onSelectPlaylist: (playlistId: string, fileId: string) => Promise<void>;
+  onSelectAlbumMany?: (albumId: string, fileIds: string[]) => Promise<void>;
+  onSelectPlaylistMany?: (playlistId: string, fileIds: string[]) => Promise<void>;
 }) {
+  const [busyId, setBusyId] = useState<string | null>(null);
   if (!target) return null;
+
+  const targetFiles = target.files && target.files.length > 0 ? target.files : target.file ? [target.file] : [];
+  if (targetFiles.length === 0) return null;
+
   const items = target.kind === 'album' ? albums : playlists;
+  const labelText =
+    targetFiles.length === 1
+      ? getDisplayFileName(targetFiles[0])
+      : `${targetFiles.length} selected items`;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-[15px] font-bold text-white">
-            {target.kind === 'album' ? 'Add photo to album' : 'Add media to playlist'}
+            {target.kind === 'album'
+              ? targetFiles.length === 1
+                ? 'Add photo to album'
+                : `Add ${targetFiles.length} items to album`
+              : targetFiles.length === 1
+                ? 'Add media to playlist'
+                : `Add ${targetFiles.length} items to playlist`}
           </h2>
           <button type="button" onClick={onClose} className="text-[#8E8E8E] hover:text-white">
             <X size={18} />
           </button>
         </div>
-        <p className="text-[12.5px] text-[#9A9A9A] truncate mb-4">{target.file.name}</p>
+        <p className="text-[12.5px] text-[#9A9A9A] truncate mb-4">{labelText}</p>
 
         {items.length === 0 ? (
           <p className="text-[13px] text-[#8E8E8E] py-4 text-center">
@@ -979,25 +998,50 @@ export function CollectionPickerModal({
         ) : (
           <div className="space-y-1.5 max-h-64 overflow-y-auto">
             {items.map((col) => {
-              const added = col.itemIds.includes(target.file.id);
+              const missingIds = targetFiles
+                .map((f) => f.id)
+                .filter((id) => !col.itemIds.includes(id));
+              const allAdded = missingIds.length === 0;
+              const isBusy = busyId === col.id;
               return (
                 <button
                   key={col.id}
                   type="button"
-                  disabled={added}
+                  disabled={allAdded || busyId !== null}
                   onClick={async () => {
-                    if (target.kind === 'album') {
-                      await onSelectAlbum(col.id, target.file.id);
-                    } else {
-                      await onSelectPlaylist(col.id, target.file.id);
+                    setBusyId(col.id);
+                    try {
+                      if (target.kind === 'album') {
+                        if (onSelectAlbumMany) {
+                          await onSelectAlbumMany(col.id, missingIds);
+                        } else {
+                          for (const fileId of missingIds) {
+                            await onSelectAlbum(col.id, fileId);
+                          }
+                        }
+                      } else {
+                        if (onSelectPlaylistMany) {
+                          await onSelectPlaylistMany(col.id, missingIds);
+                        } else {
+                          for (const fileId of missingIds) {
+                            await onSelectPlaylist(col.id, fileId);
+                          }
+                        }
+                      }
+                      onClose();
+                    } finally {
+                      setBusyId(null);
                     }
-                    onClose();
                   }}
                   className="w-full px-3.5 py-2.5 rounded-[4px] bg-[#141414] hover:bg-[#262626] disabled:opacity-50 flex items-center justify-between text-left"
                 >
                   <span className="text-[13.5px] text-white truncate">{col.name}</span>
-                  <span className="text-[12px] text-[#9A9A9A]">
-                    {added ? 'Added' : `${col.itemIds.length} items`}
+                  <span className="text-[12px] text-[#9A9A9A] shrink-0 ml-2">
+                    {isBusy
+                      ? 'Adding...'
+                      : allAdded
+                        ? 'Added'
+                        : `${col.itemIds.length} items`}
                   </span>
                 </button>
               );

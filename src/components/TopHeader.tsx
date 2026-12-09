@@ -6,11 +6,14 @@ import {
   Cloud,
   FolderPlus,
   Grip,
+  HardDriveUpload,
   Home,
   Image as ImageIcon,
   Inbox,
   Menu,
   MessageSquare,
+  MonitorSmartphone,
+  RefreshCw,
   Search,
   Settings,
   Share2,
@@ -46,6 +49,10 @@ interface TopHeaderProps {
   onCompactNewFolder?: () => void;
   showCompactEmptyBin?: boolean;
   onCompactEmptyBin?: () => void;
+  showCompactDeviceActions?: boolean;
+  onCompactAddBackup?: () => void;
+  onCompactAddSync?: () => void;
+  deviceScopeName?: string | null;
 }
 
 const PAGE_SCOPE_LABELS: Record<AppPage, string> = {
@@ -57,6 +64,7 @@ const PAGE_SCOPE_LABELS: Record<AppPage, string> = {
   albums: 'Albums',
   playlists: 'Playlists',
   shared: 'Shared items',
+  devices: 'Device centre',
   recents: 'Recents',
   favourites: 'Favourites',
   bin: 'Rubbish bin',
@@ -94,6 +102,10 @@ export function TopHeader({
   onCompactNewFolder,
   showCompactEmptyBin = false,
   onCompactEmptyBin,
+  showCompactDeviceActions = false,
+  onCompactAddBackup,
+  onCompactAddSync,
+  deviceScopeName = null,
 }: TopHeaderProps) {
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -127,7 +139,10 @@ export function TopHeader({
     .slice(0, 2)
     .toUpperCase();
 
-  const scopeLabel = PAGE_SCOPE_LABELS[activePage] || 'Cloud drive';
+  const scopeLabel =
+    activePage === 'devices' && deviceScopeName
+      ? deviceScopeName
+      : PAGE_SCOPE_LABELS[activePage] || 'Cloud drive';
   const limitBytes = profile.storageLimitBytes || 20 * 1024 * 1024 * 1024;
   const pct = Math.min(100, Math.max(0, (usedBytes / limitBytes) * 100));
 
@@ -194,13 +209,41 @@ export function TopHeader({
           </button>
         )}
 
+        {/* Compact Add backup / Add sync buttons when Device centre toolbar is collapsed */}
+        {showCompactDeviceActions && (
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onCompactAddBackup}
+              title="Add backup"
+              aria-label="Add backup"
+              className="w-[36px] h-[36px] rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] flex items-center justify-center transition-colors shrink-0"
+            >
+              <HardDriveUpload size={16} strokeWidth={2.1} />
+            </button>
+            <button
+              type="button"
+              onClick={onCompactAddSync}
+              title="Add sync"
+              aria-label="Add sync"
+              className="w-[36px] h-[36px] rounded-[4px] bg-[#2B2B2B] hover:bg-[#383838] text-white flex items-center justify-center transition-colors shrink-0"
+            >
+              <RefreshCw size={15} strokeWidth={2} />
+            </button>
+          </div>
+        )}
+
         {/* Search Input matching screenshot (hidden on Dashboard & Settings) */}
         {activePage !== 'home' && activePage !== 'settings' && (
           <div className="flex-1 max-w-[680px] h-[38px] bg-[#1B1B1B] border border-[#383838] focus-within:border-[#666666] rounded-[6px] flex items-center px-3 gap-2">
             <Search size={16} className="text-[#A3A3A3] shrink-0" />
             {scopeActive && (
               <span className="bg-[#2B2B2B] text-[#E5E5E5] text-[12px] pl-2 pr-1.5 py-0.5 rounded-full inline-flex items-center gap-1.5 shrink-0">
-                <Cloud size={12} className="text-[#D4D4D4]" />
+                {activePage === 'devices' ? (
+                  <MonitorSmartphone size={12} className="text-[#D4D4D4]" />
+                ) : (
+                  <Cloud size={12} className="text-[#D4D4D4]" />
+                )}
                 <button
                   type="button"
                   onClick={onToggleScope}

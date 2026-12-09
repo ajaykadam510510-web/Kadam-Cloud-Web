@@ -8,6 +8,7 @@ import {
   FolderSymlink,
   Heart,
   Image as ImageIcon,
+  MonitorSmartphone,
   Rocket,
   Trash2,
   X,
@@ -39,6 +40,7 @@ const PRIMARY_NAV: NavItem[] = [
   { id: 'drive', label: 'Cloud drive', icon: Cloud, hasChevron: true },
   { id: 'media', label: 'Media', icon: ImageIcon },
   { id: 'shared', label: 'Shared items', icon: FolderSymlink },
+  { id: 'devices', label: 'Device centre', icon: MonitorSmartphone },
 ];
 
 const SECONDARY_NAV: NavItem[] = [

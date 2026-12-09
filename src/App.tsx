@@ -24,6 +24,7 @@ import {
 import { DriveView } from './components/DriveView';
 import { MediaView } from './components/MediaView';
 import { CollectionsView } from './components/CollectionsView';
+import { DeviceCentreView } from './components/DeviceCentreView';
 import { SharedFilesView } from './components/SharedFilesView';
 import { RecycleBinView } from './components/RecycleBinView';
 import { ProfileView } from './components/ProfileView';
@@ -92,6 +93,15 @@ export default function App() {
     }
   });
   const [binConfirmEmptyOpen, setBinConfirmEmptyOpen] = useState(false);
+  const [devicesToolbarCollapsed, setDevicesToolbarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('kadam_devices_toolbar_collapsed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [deviceModalKind, setDeviceModalKind] = useState<'backup' | 'sync' | null>(null);
+  const [activeDeviceScopeName, setActiveDeviceScopeName] = useState<string | null>(null);
   const compactFileInputRef = useRef<HTMLInputElement>(null);
 
   const [folders, setFolders] = useState<CloudFolder[]>([]);
@@ -118,7 +128,8 @@ export default function App() {
   const [previewList, setPreviewList] = useState<CloudFile[]>([]);
   const [collectionPickerTarget, setCollectionPickerTarget] = useState<{
     kind: 'album' | 'playlist';
-    file: CloudFile;
+    file?: CloudFile;
+    files?: CloudFile[];
   } | null>(null);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
 
@@ -635,6 +646,7 @@ export default function App() {
         onNavigate={(page) => {
           setActivePage(page);
           if (page !== 'drive') setCurrentFolderId(null);
+          if (page !== 'devices') setActiveDeviceScopeName(null);
         }}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
@@ -653,6 +665,7 @@ export default function App() {
           onSearchChange={setSearchQuery}
           scopeActive={scopeActive}
           onToggleScope={() => setScopeActive((v) => !v)}
+          deviceScopeName={activePage === 'devices' ? activeDeviceScopeName : null}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onNavigate={setActivePage}
           activeRightPanel={activeRightPanel}
@@ -679,6 +692,9 @@ export default function App() {
             activePage === 'bin' && binToolbarCollapsed && trashedCount > 0
           }
           onCompactEmptyBin={() => setBinConfirmEmptyOpen(true)}
+          showCompactDeviceActions={devicesToolbarCollapsed && activePage === 'devices'}
+          onCompactAddBackup={() => setDeviceModalKind('backup')}
+          onCompactAddSync={() => setDeviceModalKind('sync')}
         />
         <input
           ref={compactFileInputRef}
@@ -859,6 +875,16 @@ export default function App() {
                       file,
                     })
                   }
+                  onAddToCollectionMany={(selectedFiles) =>
+                    setCollectionPickerTarget({
+                      kind: 'album',
+                      files: selectedFiles,
+                    })
+                  }
+                  onOpenFolderInDrive={(folderId) => {
+                    setCurrentFolderId(folderId);
+                    setActivePage('drive');
+                  }}
                 />
               ) : (
                 <CollectionsView
@@ -923,6 +949,91 @@ export default function App() {
             }}
             onShareFolder={handleShareFolder}
             onShareFile={handleShareFile}
+          />
+        )}
+
+        {activePage === 'devices' && (
+          <DeviceCentreView
+            devices={profile.preferences?.devices || []}
+            dismissedFolderIds={profile.preferences?.dismissedDeviceFolderIds || []}
+            folders={folders}
+            files={files}
+            searchQuery={searchQuery}
+            toolbarCollapsed={devicesToolbarCollapsed}
+            onToggleToolbarCollapsed={() =>
+              setDevicesToolbarCollapsed((prev) => {
+                const next = !prev;
+                try {
+                  window.localStorage.setItem(
+                    'kadam_devices_toolbar_collapsed_v1',
+                    next ? '1' : '0'
+                  );
+                } catch {
+                  // ignore
+                }
+                return next;
+              })
+            }
+            modalKind={deviceModalKind}
+            onOpenModal={setDeviceModalKind}
+            onActiveDeviceNameChange={setActiveDeviceScopeName}
+            onSaveDevices={async (nextDevices) => {
+              const linkedIds = new Set(
+                nextDevices
+                  .flatMap((d) => [d.folderId, ...(d.folderIds || [])])
+                  .filter((id): id is string => Boolean(id))
+              );
+              const existingDismissed = profile.preferences?.dismissedDeviceFolderIds || [];
+              const cleanedDismissed = existingDismissed.filter((id) => !linkedIds.has(id));
+              const updated = await cloudClient.updatePreferences(
+                profile.id,
+                {
+                  devices: nextDevices,
+                  ...(cleanedDismissed.length !== existingDismissed.length
+                    ? { dismissedDeviceFolderIds: cleanedDismissed }
+                    : {}),
+                },
+                profile.email
+              );
+              setProfile(updated);
+            }}
+            onDismissDetectedFolder={async (folderId) => {
+              const current = profile.preferences?.dismissedDeviceFolderIds || [];
+              if (current.includes(folderId)) return;
+              const updated = await cloudClient.updatePreferences(
+                profile.id,
+                { dismissedDeviceFolderIds: [...current, folderId] },
+                profile.email
+              );
+              setProfile(updated);
+            }}
+            onCreateFolder={async (name, parentId) => {
+              const created = await cloudClient.createFolder(profile.id, name, parentId);
+              await loadWorkspace(profile.id);
+              return created;
+            }}
+            onOpenFolderInDrive={(folderId) => {
+              setCurrentFolderId(folderId);
+              setActivePage('drive');
+            }}
+            onUploadToFolder={async (pickedFiles, folderId) => {
+              setErrorBanner(null);
+              setUploadProgress({ done: 0, total: pickedFiles.length });
+              try {
+                await cloudClient.uploadFiles(
+                  profile.id,
+                  pickedFiles,
+                  folderId,
+                  (done, total) => setUploadProgress({ done, total }),
+                  profile.preferences?.parallelUploads ?? 6
+                );
+                await loadWorkspace(profile.id);
+              } catch (err) {
+                setErrorBanner(err instanceof Error ? err.message : 'File upload failed');
+              } finally {
+                setUploadProgress(null);
+              }
+            }}
           />
         )}
 
@@ -1079,6 +1190,18 @@ export default function App() {
         }}
         onSelectPlaylist={async (playlistId, fileId) => {
           await cloudClient.addItemToPlaylist(profile.id, playlistId, fileId);
+          await loadWorkspace(profile.id);
+        }}
+        onSelectAlbumMany={async (albumId, fileIds) => {
+          for (const fileId of fileIds) {
+            await cloudClient.addItemToAlbum(profile.id, albumId, fileId);
+          }
+          await loadWorkspace(profile.id);
+        }}
+        onSelectPlaylistMany={async (playlistId, fileIds) => {
+          for (const fileId of fileIds) {
+            await cloudClient.addItemToPlaylist(profile.id, playlistId, fileId);
+          }
           await loadWorkspace(profile.id);
         }}
       />

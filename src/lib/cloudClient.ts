@@ -471,6 +471,29 @@ class CloudClient {
         typeof meta.sound_notifications === 'boolean' ? meta.sound_notifications : true,
       contacts: Array.isArray(meta.contacts) ? meta.contacts : [],
       notes: Array.isArray(meta.notes) ? meta.notes : [],
+      devices: (() => {
+        if (Array.isArray(meta.devices)) {
+          try {
+            window.localStorage.setItem(`kadam_devices_v1_${uid}`, JSON.stringify(meta.devices));
+          } catch {
+            // ignore
+          }
+          return meta.devices;
+        }
+        try {
+          const cached = window.localStorage.getItem(`kadam_devices_v1_${uid}`);
+          if (cached) {
+            const parsed = JSON.parse(cached);
+            if (Array.isArray(parsed)) return parsed;
+          }
+        } catch {
+          // ignore
+        }
+        return [];
+      })(),
+      dismissedDeviceFolderIds: Array.isArray(meta.dismissed_device_folder_ids)
+        ? meta.dismissed_device_folder_ids
+        : [],
     };
 
     return {
@@ -779,6 +802,17 @@ class CloudClient {
       metaUpdates.sound_notifications = patch.soundNotifications;
     if (patch.contacts !== undefined) metaUpdates.contacts = patch.contacts;
     if (patch.notes !== undefined) metaUpdates.notes = patch.notes;
+    if (patch.devices !== undefined) {
+      metaUpdates.devices = patch.devices;
+      try {
+        window.localStorage.setItem(`kadam_devices_v1_${userId}`, JSON.stringify(patch.devices));
+      } catch {
+        // ignore
+      }
+    }
+    if (patch.dismissedDeviceFolderIds !== undefined) {
+      metaUpdates.dismissed_device_folder_ids = patch.dismissedDeviceFolderIds;
+    }
 
     if (patch.firstName !== undefined || patch.lastName !== undefined) {
       const combined = [patch.firstName ?? '', patch.lastName ?? ''].join(' ').trim();
