@@ -1,6 +1,7 @@
 import { AuthChangeEvent, createClient, Session, SupabaseClient } from '@supabase/supabase-js';
 import {
   Album,
+  CloudDeviceEntry,
   CloudFile,
   CloudFolder,
   Playlist,
@@ -1887,6 +1888,80 @@ class CloudClient {
       .eq('playlist_id', playlistId)
       .eq('file_id', fileId);
     if (error) throw new Error(error.message);
+  }
+
+  async createDevicePairing(): Promise<{
+    code: string;
+    expiresAt: string;
+    ttlSeconds: number;
+    status: 'pending';
+    qrPayload: string;
+  }> {
+    await this.init();
+    const sb = this.getSupabase();
+    const { data: sessionData } = await sb.auth.getSession();
+    const token = sessionData.session?.access_token;
+    if (!token) throw new Error('Sign in required to pair a device.');
+
+    const res = await fetch('/api/devices/pairing/create', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      code?: string;
+      expiresAt?: string;
+      ttlSeconds?: number;
+      status?: 'pending';
+      qrPayload?: string;
+    };
+    if (!res.ok || !body.code || !body.qrPayload || !body.expiresAt) {
+      throw new Error(body.error || 'Unable to generate pairing code.');
+    }
+    return {
+      code: body.code,
+      expiresAt: body.expiresAt,
+      ttlSeconds: body.ttlSeconds || 600,
+      status: 'pending',
+      qrPayload: body.qrPayload,
+    };
+  }
+
+  async pollDevicePairingStatus(code: string): Promise<{
+    status: 'pending' | 'paired' | 'expired';
+    expiresAt?: string;
+    pairedDevice?: CloudDeviceEntry | null;
+  }> {
+    await this.init();
+    const sb = this.getSupabase();
+    const { data: sessionData } = await sb.auth.getSession();
+    const token = sessionData.session?.access_token;
+    if (!token) throw new Error('Sign in required to check pairing status.');
+
+    const res = await fetch(`/api/devices/pairing/status/${encodeURIComponent(code)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      status?: 'pending' | 'paired' | 'expired';
+      expiresAt?: string;
+      pairedDevice?: CloudDeviceEntry | null;
+      error?: string;
+    };
+    if (res.status === 404 || body.status === 'expired') {
+      return { status: 'expired', expiresAt: body.expiresAt };
+    }
+    if (!res.ok) {
+      throw new Error(body.error || 'Unable to check pairing status.');
+    }
+    return {
+      status: body.status || 'pending',
+      expiresAt: body.expiresAt,
+      pairedDevice: body.pairedDevice || null,
+    };
   }
 }
 

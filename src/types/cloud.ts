@@ -40,6 +40,44 @@ export interface CloudNote {
   createdAt: string;
 }
 
+export interface DeviceBackupConfig {
+  sourceFolders: string[];
+  customFolders: string[];
+  targetFolderId: string | null;
+  autoBackup: boolean;
+  wifiOnly: boolean;
+  includePhotos: boolean;
+  includeVideos: boolean;
+  includeDocuments: boolean;
+  paused?: boolean;
+}
+
+export interface DeviceSyncConfig {
+  id: string;
+  localFolder: string;
+  cloudFolderId: string | null;
+  direction: 'device_to_cloud' | 'cloud_to_device' | 'two_way';
+  autoSync: boolean;
+  wifiOnly: boolean;
+  conflictPolicy: 'keep_both' | 'ask' | 'skip';
+  status: 'active' | 'paused' | 'error';
+  filesSynced: number;
+  lastSyncAt?: string;
+  errorMessage?: string;
+}
+
+export interface DeviceBackupRun {
+  id: string;
+  startedAt: string;
+  completedAt?: string;
+  durationSec?: number;
+  filesUploaded: number;
+  foldersScanned: number;
+  totalBytes: number;
+  status: 'completed' | 'failed' | 'cancelled' | 'in_progress';
+  errorDetails?: string;
+}
+
 export interface CloudDeviceEntry {
   id: string;
   name: string;
@@ -49,8 +87,18 @@ export interface CloudDeviceEntry {
   folderIds?: string[];
   folderStatuses?: Record<string, 'active' | 'offline' | 'disabled'>;
   folderKinds?: Record<string, 'backup' | 'sync' | 'camera'>;
-  status: 'active' | 'attention' | 'paused';
+  status: 'active' | 'attention' | 'paused' | 'disconnected';
   attentionNote?: string;
+  deviceModel?: string;
+  androidVersion?: string;
+  deviceIdentifier?: string;
+  pairedAt?: string;
+  lastSeenAt?: string;
+  lastBackupAt?: string;
+  lastSyncAt?: string;
+  backupConfig?: DeviceBackupConfig;
+  syncConfigs?: DeviceSyncConfig[];
+  backupHistory?: DeviceBackupRun[];
   createdAt: string;
   updatedAt: string;
 }

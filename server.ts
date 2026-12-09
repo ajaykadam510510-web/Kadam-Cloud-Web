@@ -1,4 +1,5 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 import path from 'path';
 import { createClient } from '@supabase/supabase-js';
@@ -136,6 +137,38 @@ async function requireSupabaseAuth(req: AuthedRequest, res: Response, next: Next
       error: err instanceof Error ? err.message : 'Unable to verify session token.',
     });
   }
+}
+
+interface PairingChallenge {
+  code: string;
+  token: string;
+  userId: string;
+  createdAt: number;
+  expiresAt: number;
+  consumed: boolean;
+  pairedDevice: Record<string, unknown> | null;
+}
+
+const PAIRING_TTL_MS = 10 * 60 * 1000;
+const PAIRING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const pairingChallenges = new Map<string, PairingChallenge>();
+
+function pruneExpiredPairings() {
+  const now = Date.now();
+  for (const [code, entry] of pairingChallenges.entries()) {
+    // Keep consumed challenges for 5 minutes so the waiting Web modal can observe 'paired' status
+    if ((!entry.consumed && now > entry.expiresAt) || now > entry.expiresAt + 5 * 60 * 1000) {
+      pairingChallenges.delete(code);
+    }
+  }
+}
+
+function generatePairingCode(): string {
+  let raw = '';
+  for (let i = 0; i < 8; i += 1) {
+    raw += PAIRING_ALPHABET[crypto.randomInt(0, PAIRING_ALPHABET.length)];
+  }
+  return `${raw.slice(0, 4)}-${raw.slice(4)}`;
 }
 
 async function startServer() {
@@ -426,6 +459,190 @@ async function startServer() {
     }
 
     return res.status(404).json({ error: 'Shared item not found' });
+  });
+
+  // Temporary, single-use Android device pairing challenge (strictly owned by authenticated user)
+  app.post('/api/devices/pairing/create', requireSupabaseAuth, (req: AuthedRequest, res) => {
+    const uid = req.authUser?.id;
+    if (!uid) return res.status(401).json({ error: 'Authenticated user session is required.' });
+
+    pruneExpiredPairings();
+
+    // Invalidate any older unconsumed pairing codes created by this user
+    for (const [existingCode, entry] of pairingChallenges.entries()) {
+      if (entry.userId === uid && !entry.consumed) {
+        pairingChallenges.delete(existingCode);
+      }
+    }
+
+    let code = generatePairingCode();
+    while (pairingChallenges.has(code)) {
+      code = generatePairingCode();
+    }
+
+    const now = Date.now();
+    const expiresAt = now + PAIRING_TTL_MS;
+    const token = crypto.randomBytes(24).toString('base64url');
+    const challenge: PairingChallenge = {
+      code,
+      token,
+      userId: uid,
+      createdAt: now,
+      expiresAt,
+      consumed: false,
+      pairedDevice: null,
+    };
+    pairingChallenges.set(code, challenge);
+
+    const host = req.get('host') || '';
+    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
+    const origin = host ? `${proto}://${host}` : '';
+    const qrPayload = JSON.stringify({
+      type: 'kadam-cloud-pair-v1',
+      code,
+      token,
+      expiresAt: new Date(expiresAt).toISOString(),
+      endpoint: origin ? `${origin}/api/devices/pairing/confirm` : '/api/devices/pairing/confirm',
+      supabaseUrl: SUPABASE_URL,
+      projectRef: getProjectRef(SUPABASE_URL),
+    });
+
+    return res.json({
+      code,
+      expiresAt: new Date(expiresAt).toISOString(),
+      ttlSeconds: Math.floor(PAIRING_TTL_MS / 1000),
+      status: 'pending',
+      qrPayload,
+    });
+  });
+
+  // Poll pairing status (owner-only)
+  app.get('/api/devices/pairing/status/:code', requireSupabaseAuth, (req: AuthedRequest, res) => {
+    const uid = req.authUser?.id;
+    if (!uid) return res.status(401).json({ error: 'Authenticated user session is required.' });
+
+    pruneExpiredPairings();
+    const normalizedCode = String(req.params.code || '')
+      .trim()
+      .toUpperCase();
+    const challenge = pairingChallenges.get(normalizedCode);
+
+    if (!challenge) {
+      return res.status(404).json({ status: 'expired', error: 'Pairing code not found or expired.' });
+    }
+    if (challenge.userId !== uid) {
+      return res.status(403).json({ error: 'Access denied for this pairing code.' });
+    }
+    if (!challenge.consumed && Date.now() > challenge.expiresAt) {
+      pairingChallenges.delete(normalizedCode);
+      return res.json({ status: 'expired', expiresAt: new Date(challenge.expiresAt).toISOString() });
+    }
+
+    return res.json({
+      code: challenge.code,
+      status: challenge.consumed ? 'paired' : 'pending',
+      expiresAt: new Date(challenge.expiresAt).toISOString(),
+      pairedDevice: challenge.pairedDevice,
+    });
+  });
+
+  // Confirm pairing from Android app (authenticated user + single-use + expiry + ownership check)
+  app.post('/api/devices/pairing/confirm', requireSupabaseAuth, async (req: AuthedRequest, res) => {
+    const uid = req.authUser?.id;
+    if (!uid) return res.status(401).json({ error: 'Authenticated user session is required.' });
+
+    pruneExpiredPairings();
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      code?: string;
+      token?: string;
+      deviceName?: string;
+      deviceModel?: string;
+      androidVersion?: string;
+      deviceIdentifier?: string;
+    };
+
+    const normalizedCode = String(body.code || '')
+      .trim()
+      .toUpperCase();
+    if (!normalizedCode) {
+      return res.status(400).json({ error: 'Pairing code is required.' });
+    }
+
+    const challenge = pairingChallenges.get(normalizedCode);
+    if (!challenge) {
+      return res.status(404).json({ error: 'Pairing code is invalid or has expired.' });
+    }
+    if (challenge.userId !== uid) {
+      return res.status(403).json({ error: 'This pairing code belongs to another account.' });
+    }
+    if (challenge.consumed) {
+      return res.status(409).json({ error: 'This pairing code has already been used.' });
+    }
+    if (Date.now() > challenge.expiresAt) {
+      pairingChallenges.delete(normalizedCode);
+      return res.status(410).json({ error: 'Pairing code has expired. Generate a new code.' });
+    }
+    if (body.token && body.token !== challenge.token) {
+      return res.status(403).json({ error: 'Invalid pairing token.' });
+    }
+
+    const rawName = String(body.deviceName || body.deviceModel || '').trim();
+    if (!rawName) {
+      return res.status(400).json({ error: 'Device name or model is required.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const rawIdentifier = String(body.deviceIdentifier || '').trim();
+    const maskedId = rawIdentifier
+      ? rawIdentifier.length > 8
+        ? `${rawIdentifier.slice(0, 4)}…${rawIdentifier.slice(-4)}`
+        : rawIdentifier
+      : undefined;
+
+    const pairedDevice = {
+      id: crypto.randomUUID(),
+      name: rawName.slice(0, 80),
+      platform: 'android',
+      kind: 'backup',
+      folderId: null,
+      folderIds: [],
+      status: 'active',
+      deviceModel: body.deviceModel ? String(body.deviceModel).trim().slice(0, 80) : rawName.slice(0, 80),
+      androidVersion: body.androidVersion ? String(body.androidVersion).trim().slice(0, 32) : undefined,
+      deviceIdentifier: maskedId,
+      pairedAt: nowIso,
+      lastSeenAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    challenge.consumed = true;
+    challenge.pairedDevice = pairedDevice;
+
+    // Persist directly to user_metadata if server admin client is configured
+    if (supabaseAdmin) {
+      try {
+        const { data: userRes } = await supabaseAdmin.auth.admin.getUserById(uid);
+        const currentMeta = (userRes?.user?.user_metadata || {}) as Record<string, unknown>;
+        const existingDevices = Array.isArray(currentMeta.devices)
+          ? (currentMeta.devices as Array<Record<string, unknown>>)
+          : [];
+        await supabaseAdmin.auth.admin.updateUserById(uid, {
+          user_metadata: {
+            ...currentMeta,
+            devices: [pairedDevice, ...existingDevices],
+          },
+        });
+      } catch {
+        // Non-fatal: Web polling also saves pairedDevice to preferences
+      }
+    }
+
+    return res.json({
+      paired: true,
+      device: pairedDevice,
+      storageBucket: STORAGE_BUCKET,
+    });
   });
 
   if (process.env.NODE_ENV !== 'production') {
