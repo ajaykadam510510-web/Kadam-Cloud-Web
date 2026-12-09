@@ -115,6 +115,7 @@ export default function App() {
     name: string;
   } | null>(null);
   const [previewFile, setPreviewFile] = useState<CloudFile | null>(null);
+  const [previewList, setPreviewList] = useState<CloudFile[]>([]);
   const [collectionPickerTarget, setCollectionPickerTarget] = useState<{
     kind: 'album' | 'playlist';
     file: CloudFile;
@@ -558,6 +559,11 @@ export default function App() {
     }
   };
 
+  const handleOpenPreview = useCallback((file: CloudFile, contextFiles?: CloudFile[]) => {
+    setPreviewFile(file);
+    setPreviewList(contextFiles && contextFiles.length > 0 ? contextFiles : [file]);
+  }, []);
+
   const handleToggleViewMode = async (next: ViewMode) => {
     setViewMode(next);
     if (profile) {
@@ -753,7 +759,7 @@ export default function App() {
             onCopyItems={handleCopyItems}
             onShareFolder={handleShareFolder}
             onShareFile={handleShareFile}
-            onPreviewFile={setPreviewFile}
+            onPreviewFile={handleOpenPreview}
             onDownloadFile={handleDownloadFile}
             onAddToAlbum={(file) => setCollectionPickerTarget({ kind: 'album', file })}
             onAddToPlaylist={(file) => setCollectionPickerTarget({ kind: 'playlist', file })}
@@ -838,7 +844,7 @@ export default function App() {
                   viewMode={viewMode === 'list' ? 'grid' : 'list'}
                   onChangeViewMode={(m) => handleToggleViewMode(m)}
                   onUploadFiles={handleUploadFiles}
-                  onPreviewFile={setPreviewFile}
+                  onPreviewFile={handleOpenPreview}
                   onDownloadFile={handleDownloadFile}
                   onShareFile={handleShareFile}
                   onToggleFavorite={handleToggleFileFavorite}
@@ -894,7 +900,7 @@ export default function App() {
                     await cloudClient.removeItemFromPlaylist(playlistId, fileId);
                     await loadWorkspace(profile.id);
                   }}
-                  onPreviewFile={setPreviewFile}
+                  onPreviewFile={handleOpenPreview}
                 />
               )}
             </div>
@@ -1042,9 +1048,24 @@ export default function App() {
       />
 
       <FilePreviewModal
-        file={previewFile}
+        file={
+          previewFile
+            ? files.find((f) => f.id === previewFile.id) || previewFile
+            : null
+        }
+        files={previewList}
+        onSelectFile={setPreviewFile}
         onClose={() => setPreviewFile(null)}
         onDownload={handleDownloadFile}
+        onShareFile={handleShareFile}
+        onToggleFavorite={handleToggleFileFavorite}
+        onTrashFile={handleTrashFile}
+        onAddToCollection={(file) =>
+          setCollectionPickerTarget({
+            kind: file.category === 'video' || file.category === 'audio' ? 'playlist' : 'album',
+            file,
+          })
+        }
       />
 
       <CollectionPickerModal

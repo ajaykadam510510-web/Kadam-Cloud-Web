@@ -33,7 +33,7 @@ interface CollectionsViewProps {
   onDeletePlaylist: (id: string) => Promise<void>;
   onAddPlaylistItem: (playlistId: string, fileId: string) => Promise<void>;
   onRemovePlaylistItem: (playlistId: string, fileId: string) => Promise<void>;
-  onPreviewFile: (file: CloudFile) => void;
+  onPreviewFile: (file: CloudFile, contextFiles?: CloudFile[]) => void;
 }
 
 function AlbumCover({ file }: { file?: CloudFile }) {
@@ -232,7 +232,7 @@ export function CollectionsView({
                 >
                   <button
                     type="button"
-                    onClick={() => onPreviewFile(file)}
+                    onClick={() => onPreviewFile(file, albumFiles)}
                     className="w-full aspect-[4/3] block overflow-hidden bg-[#121212]"
                   >
                     <AlbumCover file={file} />

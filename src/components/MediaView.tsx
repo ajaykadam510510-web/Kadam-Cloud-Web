@@ -43,7 +43,7 @@ interface MediaViewProps {
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
   onUploadFiles: (files: File[]) => void;
-  onPreviewFile: (file: CloudFile) => void;
+  onPreviewFile: (file: CloudFile, contextFiles?: CloudFile[]) => void;
   onDownloadFile: (file: CloudFile) => void;
   onShareFile: (file: CloudFile) => void;
   onToggleFavorite: (file: CloudFile) => void;
@@ -755,7 +755,7 @@ export function MediaView({
                       return (
                         <div
                           key={file.id}
-                          onClick={() => onPreviewFile(file)}
+                          onClick={() => onPreviewFile(file, items)}
                           className={`group relative aspect-square bg-[#161616] overflow-hidden cursor-pointer ${
                             selected ? 'ring-2 ring-[#D91B23]' : ''
                           }`}

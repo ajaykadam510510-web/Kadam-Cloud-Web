@@ -137,7 +137,7 @@ interface DriveViewProps {
   ) => Promise<void>;
   onShareFolder: (folder: CloudFolder) => void;
   onShareFile: (file: CloudFile) => void;
-  onPreviewFile: (file: CloudFile) => void;
+  onPreviewFile: (file: CloudFile, contextFiles?: CloudFile[]) => void;
   onDownloadFile: (file: CloudFile) => void;
   onAddToAlbum: (file: CloudFile) => void;
   onAddToPlaylist: (file: CloudFile) => void;
@@ -1650,7 +1650,7 @@ export function DriveView({
                                     <div className="col-span-6 pl-7 pr-3 min-w-0">
                                       <button
                                         type="button"
-                                        onClick={() => onPreviewFile(file)}
+                                        onClick={() => onPreviewFile(file, visibleFiles)}
                                         className="flex items-center gap-2.5 w-full text-left"
                                       >
                                         <span className="w-[22px] h-[22px] rounded-[3px] overflow-hidden shrink-0 bg-[#1B1B1B] flex items-center justify-center">
@@ -1845,7 +1845,7 @@ export function DriveView({
                   <div
                     key={file.id}
                     onClick={() => setActiveItemId(rowKey)}
-                    onDoubleClick={() => onPreviewFile(file)}
+                    onDoubleClick={() => onPreviewFile(file, visibleFiles)}
                     className={`group rounded-[6px] border overflow-hidden transition-colors cursor-pointer ${
                       selected
                         ? 'bg-[#211A1A] border-[#D91B23]'
@@ -2326,7 +2326,7 @@ export function DriveView({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onPreviewFile(file);
+                              onPreviewFile(file, visibleFiles);
                             }}
                             className="flex items-center gap-3 w-full text-left py-1 focus-visible:outline-none focus-visible:underline"
                           >

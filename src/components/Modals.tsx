@@ -1,5 +1,27 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
-import { Check, Copy, Download, ExternalLink, Folder, HardDrive, Link2, X } from 'lucide-react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CircleArrowDown,
+  Copy,
+  Download,
+  ExternalLink,
+  Folder,
+  HardDrive,
+  Heart,
+  Image as ImageIcon,
+  ImagePlus,
+  Info,
+  Link2,
+  Maximize,
+  Minimize,
+  MoreHorizontal,
+  Pause,
+  Play,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { Album, CloudFile, CloudFolder, Playlist, SharedLink, UserProfile } from '../types/cloud';
 import { formatBytes, formatCategoryLabel, formatDateTime } from '../lib/format';
 import { cloudClient } from '../lib/cloudClient';
@@ -229,16 +251,160 @@ export function ShareModal({
 
 export function FilePreviewModal({
   file,
+  files = [],
+  onSelectFile,
   onClose,
   onDownload,
+  onShareFile,
+  onToggleFavorite,
+  onTrashFile,
+  onAddToCollection,
 }: {
   file: CloudFile | null;
+  files?: CloudFile[];
+  onSelectFile?: (file: CloudFile) => void;
   onClose: () => void;
   onDownload: (file: CloudFile) => void;
+  onShareFile?: (file: CloudFile) => void;
+  onToggleFavorite?: (file: CloudFile) => void;
+  onTrashFile?: (file: CloudFile) => void;
+  onAddToCollection?: (file: CloudFile) => void;
 }) {
   const [url, setUrl] = useState<string | null>(null);
   const [textPreview, setTextPreview] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const [zoomPct, setZoomPct] = useState(100);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const dragOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+
+  const [slideshowPlaying, setSlideshowPlaying] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLDivElement>(null);
+
+  const galleryFiles = useMemo(() => {
+    if (!file) return [];
+    if (files.length === 0) return [file];
+    return files.some((f) => f.id === file.id) ? files : [file, ...files];
+  }, [file, files]);
+
+  const currentIndex = useMemo(() => {
+    if (!file) return -1;
+    const idx = galleryFiles.findIndex((f) => f.id === file.id);
+    return idx >= 0 ? idx : 0;
+  }, [file, galleryFiles]);
+
+  const hasPrev = currentIndex > 0;
+  const hasNext = currentIndex >= 0 && currentIndex < galleryFiles.length - 1;
+
+  const goToIndex = useCallback(
+    (idx: number) => {
+      if (!onSelectFile || idx < 0 || idx >= galleryFiles.length) return;
+      onSelectFile(galleryFiles[idx]);
+    },
+    [galleryFiles, onSelectFile]
+  );
+
+  const goPrev = useCallback(() => {
+    if (hasPrev) goToIndex(currentIndex - 1);
+  }, [hasPrev, currentIndex, goToIndex]);
+
+  const goNext = useCallback(() => {
+    if (hasNext) goToIndex(currentIndex + 1);
+  }, [hasNext, currentIndex, goToIndex]);
+
+  useEffect(() => {
+    setZoomPct(100);
+    setPan({ x: 0, y: 0 });
+    setMoreOpen(false);
+  }, [file?.id]);
+
+  useEffect(() => {
+    if (!file) {
+      setSlideshowPlaying(false);
+      setInfoOpen(false);
+      setMoreOpen(false);
+    }
+  }, [file]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    if (moreOpen) {
+      document.addEventListener('mousedown', onDocClick);
+      return () => document.removeEventListener('mousedown', onDocClick);
+    }
+  }, [moreOpen]);
+
+  useEffect(() => {
+    if (!file) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        } else {
+          onClose();
+        }
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goPrev();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        goNext();
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        setZoomPct((z) => Math.min(300, z + 25));
+      } else if (e.key === '-') {
+        e.preventDefault();
+        setZoomPct((z) => {
+          const next = Math.max(100, z - 25);
+          if (next === 100) setPan({ x: 0, y: 0 });
+          return next;
+        });
+      } else if (e.key === '0') {
+        e.preventDefault();
+        setZoomPct(100);
+        setPan({ x: 0, y: 0 });
+      } else if (e.key === ' ' && file.category === 'image' && galleryFiles.length > 1) {
+        e.preventDefault();
+        setSlideshowPlaying((p) => !p);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [file, galleryFiles.length, goNext, goPrev, onClose]);
+
+  useEffect(() => {
+    if (!slideshowPlaying || galleryFiles.length <= 1) return;
+    const timer = window.setInterval(() => {
+      if (currentIndex < galleryFiles.length - 1) {
+        goToIndex(currentIndex + 1);
+      } else {
+        goToIndex(0);
+      }
+    }, 3500);
+    return () => window.clearInterval(timer);
+  }, [slideshowPlaying, currentIndex, galleryFiles.length, goToIndex]);
 
   const isImageFile = Boolean(file && file.category === 'image');
   const imageState = useResolvedImageUrl(file, {
@@ -297,54 +463,311 @@ export function FilePreviewModal({
 
   const displayName = getDisplayFileName(file);
   const imageReady = isImageFile && Boolean(imageState.url) && !imageState.imgFailed;
+  const zoomScale = zoomPct / 100;
+  const sliderProgress = ((zoomPct - 100) / 200) * 100;
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement && containerRef.current) {
+        await containerRef.current.requestFullscreen();
+      } else if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // ignore fullscreen restrictions
+    }
+  };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 flex flex-col">
-      <div className="h-[58px] px-5 border-b border-[#262626] bg-[#141414] flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3 min-w-0">
-          <FileTypeIcon category={file.category} name={file.name} size={20} />
-          <div className="min-w-0">
-            <p className="text-[14px] font-semibold text-white truncate">{file.name}</p>
-            <p className="text-[11.5px] text-[#9A9A9A] tabular-nums">
-              {formatCategoryLabel(file.category)} · {formatBytes(file.sizeBytes)} ·{' '}
-              {formatDateTime(file.createdAt)}
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
+    <div
+      ref={containerRef}
+      className="fixed inset-0 z-50 bg-[#000000] flex flex-col select-none"
+    >
+      {/* Top Bar matching reference screenshot */}
+      <div className="relative h-[62px] px-4 md:px-5 bg-[#0F0F0F]/95 flex items-center justify-between gap-4 shrink-0 z-20">
+        {/* Top-Left Action Icons */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => onDownload(file)}
-            className="h-[34px] px-3.5 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] text-[13px] font-semibold inline-flex items-center gap-1.5"
+            title="Download"
+            aria-label="Download file"
+            className="p-2 rounded-full text-[#E5E5E5] hover:text-white hover:bg-white/10 transition-colors"
           >
-            <Download size={14} />
-            <span>Download</span>
+            <CircleArrowDown size={20} strokeWidth={1.75} />
           </button>
+
           <button
             type="button"
-            onClick={onClose}
-            aria-label="Close preview"
-            className="p-2 text-[#A3A3A3] hover:text-white rounded hover:bg-[#242424]"
+            onClick={() => setInfoOpen((v) => !v)}
+            title="File details"
+            aria-label="Toggle file details"
+            className={`p-2 rounded-full transition-colors ${
+              infoOpen
+                ? 'text-white bg-white/15'
+                : 'text-[#E5E5E5] hover:text-white hover:bg-white/10'
+            }`}
           >
-            <X size={20} />
+            <Info size={19} strokeWidth={1.75} />
           </button>
+
+          {onShareFile && (
+            <button
+              type="button"
+              onClick={() => onShareFile(file)}
+              title="Get share link"
+              aria-label="Get share link"
+              className="p-2 rounded-full text-[#E5E5E5] hover:text-white hover:bg-white/10 transition-colors"
+            >
+              <Link2 size={19} strokeWidth={1.75} />
+            </button>
+          )}
+
+          <div className="relative" ref={moreRef}>
+            <button
+              type="button"
+              onClick={() => setMoreOpen((v) => !v)}
+              title="More options"
+              aria-label="More options"
+              className={`p-2 rounded-full transition-colors ${
+                moreOpen
+                  ? 'text-white bg-white/15'
+                  : 'text-[#E5E5E5] hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <MoreHorizontal size={19} strokeWidth={1.75} />
+            </button>
+
+            {moreOpen && (
+              <div className="absolute left-0 mt-1.5 w-52 bg-[#1E1E1E] border border-[#323232] rounded-[6px] shadow-2xl py-1.5 z-50 text-[13px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onDownload(file);
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2A2A2A] flex items-center gap-2.5"
+                >
+                  <Download size={14} />
+                  <span>Download</span>
+                </button>
+                {onToggleFavorite && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onToggleFavorite(file);
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2A2A2A] flex items-center gap-2.5"
+                  >
+                    <Heart
+                      size={14}
+                      className={file.isFavorite ? 'fill-white text-white' : ''}
+                    />
+                    <span>{file.isFavorite ? 'Remove from favourites' : 'Add to favourites'}</span>
+                  </button>
+                )}
+                {onAddToCollection && (file.category === 'image' || file.category === 'video' || file.category === 'audio') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onAddToCollection(file);
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2A2A2A] flex items-center gap-2.5"
+                  >
+                    <ImagePlus size={14} />
+                    <span>{file.category === 'image' ? 'Add to album' : 'Add to playlist'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setInfoOpen((v) => !v);
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2A2A2A] flex items-center gap-2.5"
+                >
+                  <Info size={14} />
+                  <span>{infoOpen ? 'Hide info' : 'File info'}</span>
+                </button>
+                {onTrashFile && (
+                  <>
+                    <div className="my-1 border-t border-[#2D2D2D]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onTrashFile(file);
+                        onClose();
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-[#F87171] hover:bg-[#2A2A2A] flex items-center gap-2.5"
+                    >
+                      <Trash2 size={14} />
+                      <span>Move to Rubbish bin</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         </div>
+
+        {/* Center Filename + File Counter Pill */}
+        <div className="absolute left-1/2 -translate-x-1/2 flex flex-col items-center justify-center max-w-[52vw] pointer-events-none">
+          <p className="text-[14.5px] font-semibold text-white truncate w-full text-center leading-tight">
+            {displayName}
+          </p>
+          <span className="mt-0.5 px-3 py-0.5 rounded-full bg-[#242424] text-[#D4D4D4] text-[11.5px] font-medium tabular-nums">
+            File {Math.max(1, currentIndex + 1)} of {Math.max(1, galleryFiles.length)}
+          </span>
+        </div>
+
+        {/* Top-Right Close Button */}
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close preview"
+          className="p-2 rounded-full text-[#E5E5E5] hover:text-white hover:bg-white/10 transition-colors shrink-0"
+        >
+          <X size={20} strokeWidth={1.75} />
+        </button>
       </div>
 
-      <div className="flex-1 overflow-auto flex items-center justify-center p-6">
-        {isImageFile ? (
-          imageState.loading || (!imageState.url && !imageState.error && !imageState.imgFailed) ? (
-            <p className="text-[14px] text-[#A3A3A3]">
-              {isHeicLikeFile(file) ? 'Converting HEIC image...' : 'Loading preview...'}
-            </p>
-          ) : imageReady && imageState.url ? (
-            <img
-              src={imageState.url}
-              alt={displayName}
-              referrerPolicy="no-referrer"
-              onError={imageState.onImgError}
-              className="max-w-full max-h-full object-contain rounded-[4px]"
+      {/* Main Media Stage + Left/Right Navigation Arrows */}
+      <div className="flex-1 relative bg-[#000000] flex items-center justify-center overflow-hidden min-h-0">
+        {galleryFiles.length > 1 && (
+          <button
+            type="button"
+            onClick={goPrev}
+            disabled={!hasPrev}
+            aria-label="Previous file"
+            className={`absolute left-3 md:left-5 z-20 p-2.5 rounded-full transition-colors ${
+              hasPrev
+                ? 'text-[#E5E5E5] hover:text-white hover:bg-white/10'
+                : 'text-[#555555] cursor-not-allowed'
+            }`}
+          >
+            <ArrowLeft size={20} strokeWidth={1.8} />
+          </button>
+        )}
+
+        <div
+          className={`w-full h-full flex items-center justify-center px-14 py-2 overflow-hidden ${
+            isImageFile && zoomScale > 1
+              ? dragging
+                ? 'cursor-grabbing'
+                : 'cursor-grab'
+              : ''
+          }`}
+          onMouseDown={(e) => {
+            if (!isImageFile || zoomScale <= 1) return;
+            dragOriginRef.current = {
+              x: e.clientX,
+              y: e.clientY,
+              panX: pan.x,
+              panY: pan.y,
+            };
+            setDragging(true);
+          }}
+          onMouseMove={(e) => {
+            if (!dragging || !dragOriginRef.current) return;
+            setPan({
+              x: dragOriginRef.current.panX + (e.clientX - dragOriginRef.current.x),
+              y: dragOriginRef.current.panY + (e.clientY - dragOriginRef.current.y),
+            });
+          }}
+          onMouseUp={() => {
+            setDragging(false);
+            dragOriginRef.current = null;
+          }}
+          onMouseLeave={() => {
+            setDragging(false);
+            dragOriginRef.current = null;
+          }}
+          onWheel={(e) => {
+            if (!isImageFile) return;
+            if (e.ctrlKey || zoomScale > 1) {
+              e.preventDefault();
+              const delta = e.deltaY < 0 ? 15 : -15;
+              setZoomPct((z) => {
+                const next = Math.min(300, Math.max(100, z + delta));
+                if (next === 100) setPan({ x: 0, y: 0 });
+                return next;
+              });
+            }
+          }}
+        >
+          {isImageFile ? (
+            imageState.loading || (!imageState.url && !imageState.error && !imageState.imgFailed) ? (
+              <p className="text-[14px] text-[#A3A3A3]">
+                {isHeicLikeFile(file) ? 'Converting HEIC image...' : 'Loading preview...'}
+              </p>
+            ) : imageReady && imageState.url ? (
+              <img
+                src={imageState.url}
+                alt={displayName}
+                draggable={false}
+                referrerPolicy="no-referrer"
+                onError={imageState.onImgError}
+                onDoubleClick={() => {
+                  if (zoomPct > 100) {
+                    setZoomPct(100);
+                    setPan({ x: 0, y: 0 });
+                  } else {
+                    setZoomPct(200);
+                  }
+                }}
+                style={{
+                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoomScale})`,
+                }}
+                className={`max-w-full max-h-full object-contain ${
+                  dragging ? '' : 'transition-transform duration-150 ease-out'
+                }`}
+              />
+            ) : (
+              <div className="bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-8 text-center max-w-sm">
+                <div className="flex justify-center mb-3">
+                  <FileTypeIcon category={file.category} name={displayName} size={42} />
+                </div>
+                <p className="text-[14px] font-semibold text-white mb-1 break-all">{displayName}</p>
+                <p className="text-[13px] text-[#9A9A9A] mb-5">
+                  {isHeicLikeFile(file)
+                    ? 'Unable to convert this HEIC image for inline preview. Download the file to view it.'
+                    : imageState.error || 'Inline preview is not available for this image.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onDownload(file)}
+                  className="h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] text-[13.5px] font-semibold inline-flex items-center gap-2"
+                >
+                  <Download size={15} />
+                  <span>Download file</span>
+                </button>
+              </div>
+            )
+          ) : error ? (
+            <p className="text-[14px] text-[#FCA5A5]">{error}</p>
+          ) : !url ? (
+            <p className="text-[14px] text-[#A3A3A3]">Loading preview...</p>
+          ) : file.category === 'video' ? (
+            <video src={url} controls autoPlay className="max-w-full max-h-full rounded-[4px]" />
+          ) : file.category === 'audio' ? (
+            <div className="w-full max-w-md bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-6 text-center space-y-4">
+              <FileTypeIcon category="audio" name={displayName} size={40} />
+              <p className="text-[14px] font-semibold text-white truncate">{displayName}</p>
+              <audio src={url} controls autoPlay className="w-full" />
+            </div>
+          ) : file.category === 'pdf' ? (
+            <iframe
+              src={url}
+              title={displayName}
+              className="w-full h-full max-w-5xl bg-white rounded-[4px]"
             />
+          ) : textPreview !== null ? (
+            <pre className="w-full max-w-4xl max-h-full overflow-auto bg-[#1A1A1A] border border-[#2C2C2C] rounded-[6px] p-5 text-[13px] font-mono text-[#E5E5E5] whitespace-pre-wrap select-text">
+              {textPreview}
+            </pre>
           ) : (
             <div className="bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-8 text-center max-w-sm">
               <div className="flex justify-center mb-3">
@@ -352,9 +775,7 @@ export function FilePreviewModal({
               </div>
               <p className="text-[14px] font-semibold text-white mb-1 break-all">{displayName}</p>
               <p className="text-[13px] text-[#9A9A9A] mb-5">
-                {isHeicLikeFile(file)
-                  ? 'Unable to convert this HEIC image for inline preview. Download the file to view it.'
-                  : imageState.error || 'Inline preview is not available for this image.'}
+                Inline preview is not available for this file type.
               </p>
               <button
                 type="button"
@@ -365,48 +786,155 @@ export function FilePreviewModal({
                 <span>Download file</span>
               </button>
             </div>
-          )
-        ) : error ? (
-          <p className="text-[14px] text-[#FCA5A5]">{error}</p>
-        ) : !url ? (
-          <p className="text-[14px] text-[#A3A3A3]">Loading preview...</p>
-        ) : file.category === 'video' ? (
-          <video src={url} controls autoPlay className="max-w-full max-h-full rounded-[4px]" />
-        ) : file.category === 'audio' ? (
-          <div className="w-full max-w-md bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-6 text-center space-y-4">
-            <FileTypeIcon category="audio" name={file.name} size={40} />
-            <p className="text-[14px] font-semibold text-white truncate">{file.name}</p>
-            <audio src={url} controls autoPlay className="w-full" />
-          </div>
-        ) : file.category === 'pdf' ? (
-          <iframe
-            src={url}
-            title={file.name}
-            className="w-full h-full max-w-5xl bg-white rounded-[4px]"
-          />
-        ) : textPreview !== null ? (
-          <pre className="w-full max-w-4xl max-h-full overflow-auto bg-[#1A1A1A] border border-[#2C2C2C] rounded-[6px] p-5 text-[13px] font-mono text-[#E5E5E5] whitespace-pre-wrap">
-            {textPreview}
-          </pre>
-        ) : (
-          <div className="bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-8 text-center max-w-sm">
-            <div className="flex justify-center mb-3">
-              <FileTypeIcon category={file.category} name={file.name} size={42} />
+          )}
+        </div>
+
+        {galleryFiles.length > 1 && (
+          <button
+            type="button"
+            onClick={goNext}
+            disabled={!hasNext}
+            aria-label="Next file"
+            className={`absolute right-3 md:right-5 z-20 p-2.5 rounded-full transition-colors ${
+              hasNext
+                ? 'text-[#E5E5E5] hover:text-white hover:bg-white/10'
+                : 'text-[#555555] cursor-not-allowed'
+            }`}
+          >
+            <ArrowRight size={20} strokeWidth={1.8} />
+          </button>
+        )}
+
+        {/* Optional File Details Side Drawer */}
+        {infoOpen && (
+          <aside className="absolute right-0 top-0 bottom-0 w-72 bg-[#161616]/95 border-l border-[#2B2B2B] p-5 z-30 overflow-y-auto backdrop-blur-sm">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-[14px] font-bold text-white">File details</h3>
+              <button
+                type="button"
+                onClick={() => setInfoOpen(false)}
+                className="p-1 text-[#8E8E8E] hover:text-white"
+                aria-label="Close details"
+              >
+                <X size={16} />
+              </button>
             </div>
-            <p className="text-[14px] font-semibold text-white mb-1">{file.name}</p>
-            <p className="text-[13px] text-[#9A9A9A] mb-5">
-              Inline preview is not available for this file type.
-            </p>
+            <p className="text-[13.5px] font-semibold text-white break-all mb-4">{displayName}</p>
+            <dl className="space-y-3 text-[12.5px]">
+              <div className="flex justify-between gap-3">
+                <dt className="text-[#8E8E8E]">Type</dt>
+                <dd className="text-[#E5E5E5]">{formatCategoryLabel(file.category)}</dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-[#8E8E8E]">MIME</dt>
+                <dd className="text-[#E5E5E5] truncate max-w-[140px]">{file.mimeType || '—'}</dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-[#8E8E8E]">Size</dt>
+                <dd className="text-[#E5E5E5] tabular-nums">{formatBytes(file.sizeBytes)}</dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-[#8E8E8E]">Date added</dt>
+                <dd className="text-[#E5E5E5] tabular-nums">{formatDateTime(file.createdAt)}</dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-[#8E8E8E]">Last modified</dt>
+                <dd className="text-[#E5E5E5] tabular-nums">{formatDateTime(file.updatedAt)}</dd>
+              </div>
+            </dl>
+          </aside>
+        )}
+      </div>
+
+      {/* Bottom Controls Bar matching reference screenshot */}
+      <div className="h-[56px] px-4 md:px-5 bg-[#0F0F0F]/95 flex items-center justify-between shrink-0 z-20">
+        {/* Bottom-Left Slideshow Play/Pause */}
+        <button
+          type="button"
+          onClick={() => {
+            if (galleryFiles.length > 1) setSlideshowPlaying((p) => !p);
+          }}
+          disabled={galleryFiles.length <= 1}
+          title={
+            galleryFiles.length <= 1
+              ? 'Slideshow unavailable for single file'
+              : slideshowPlaying
+                ? 'Pause slideshow'
+                : 'Start slideshow'
+          }
+          aria-label={slideshowPlaying ? 'Pause slideshow' : 'Start slideshow'}
+          className={`p-2 rounded-full transition-colors ${
+            galleryFiles.length <= 1
+              ? 'text-[#666666] cursor-default'
+              : slideshowPlaying
+                ? 'text-white bg-white/15'
+                : 'text-[#E5E5E5] hover:text-white hover:bg-white/10'
+          }`}
+        >
+          {slideshowPlaying ? <Pause size={18} /> : <Play size={18} />}
+        </button>
+
+        {/* Bottom-Center Zoom Slider for Images */}
+        {isImageFile ? (
+          <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => onDownload(file)}
-              className="h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] text-[13.5px] font-semibold inline-flex items-center gap-2"
+              onClick={() =>
+                setZoomPct((z) => {
+                  const next = Math.max(100, z - 25);
+                  if (next === 100) setPan({ x: 0, y: 0 });
+                  return next;
+                })
+              }
+              title="Zoom out"
+              aria-label="Zoom out"
+              className="text-[#CCCCCC] hover:text-white transition-colors p-1"
             >
-              <Download size={15} />
-              <span>Download file</span>
+              <ImageIcon size={14} strokeWidth={1.8} />
+            </button>
+
+            <input
+              type="range"
+              min={100}
+              max={300}
+              step={5}
+              value={zoomPct}
+              aria-label="Zoom level"
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setZoomPct(next);
+                if (next === 100) setPan({ x: 0, y: 0 });
+              }}
+              style={{
+                background: `linear-gradient(to right, #ffffff ${sliderProgress}%, #4a4a4a ${sliderProgress}%)`,
+              }}
+              className="w-32 sm:w-44 h-[3px] rounded-full appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow [&::-moz-range-thumb]:w-3.5 [&::-moz-range-thumb]:h-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:border-0"
+            />
+
+            <button
+              type="button"
+              onClick={() => setZoomPct((z) => Math.min(300, z + 25))}
+              title="Zoom in"
+              aria-label="Zoom in"
+              className="text-[#CCCCCC] hover:text-white transition-colors p-1"
+            >
+              <ImageIcon size={19} strokeWidth={1.8} />
             </button>
           </div>
+        ) : (
+          <div />
         )}
+
+        {/* Bottom-Right Fullscreen Toggle */}
+        <button
+          type="button"
+          onClick={toggleFullscreen}
+          title={isFullscreen ? 'Exit full screen' : 'Full screen'}
+          aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+          className="p-2 rounded-full text-[#E5E5E5] hover:text-white hover:bg-white/10 transition-colors"
+        >
+          {isFullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
+        </button>
       </div>
     </div>
   );
