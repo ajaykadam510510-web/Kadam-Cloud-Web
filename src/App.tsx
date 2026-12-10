@@ -50,6 +50,7 @@ import {
   ShareModal,
   UpgradeModal,
 } from './components/Modals';
+import { MobileBottomNav } from './components/MobileBottomNav';
 
 export default function App() {
   const [shareToken, setShareToken] = useState<string | null>(() => {
@@ -70,6 +71,7 @@ export default function App() {
   const [activePage, setActivePage] = useState<AppPage>('drive');
   const [mediaTab, setMediaTab] = useState<'timeline' | 'albums' | 'playlists'>('timeline');
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('account');
+  const [settingsDirectKey, setSettingsDirectKey] = useState(0);
   const [activeRightPanel, setActiveRightPanel] = useState<RightPanelKind>(null);
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -203,6 +205,7 @@ export default function App() {
               setAppDateFormatMode(refreshedProfile.preferences?.dateFormat || 'locale');
               if (event === 'PASSWORD_RECOVERY') {
                 setSettingsSection('security');
+                setSettingsDirectKey((k) => k + 1);
                 setActivePage('settings');
               } else if (event === 'SIGNED_IN') {
                 if (refreshedProfile.preferences?.homePage) {
@@ -604,13 +607,12 @@ export default function App() {
 
   if (booting) {
     return (
-      <div className="h-screen bg-[#141414] flex items-center justify-center">
-        <div className="flex items-center gap-3 text-[#D4D4D4] text-[14px]">
-          <span className="w-7 h-7 rounded-full bg-[#D91B23] flex items-center justify-center text-white font-bold text-[14px]">
-            K
-          </span>
-          <span>Loading Kadam Cloud...</span>
-        </div>
+      <div className="h-[100dvh] bg-[#141414] flex flex-col items-center justify-center gap-6">
+        <div
+          aria-label="Loading"
+          className="w-14 h-14 rounded-full border-[5px] border-[#262626] border-t-[#8E8E8E] animate-spin"
+        />
+        <span className="text-[18px] font-medium text-[#E5E5E5]">Loading</span>
       </div>
     );
   }
@@ -621,7 +623,7 @@ export default function App() {
   }
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-[#141414] text-[#F3F3F3]">
+    <div className="h-[100dvh] w-screen overflow-hidden overflow-x-hidden flex bg-[#141414] text-[#F3F3F3]">
       {activePage === 'home' && (
         <DashboardProfileSidebar
           profile={profile}
@@ -644,6 +646,7 @@ export default function App() {
       <Sidebar
         activePage={activePage}
         onNavigate={(page) => {
+          if (page === 'settings') setSettingsDirectKey(0);
           setActivePage(page);
           if (page !== 'drive') setCurrentFolderId(null);
           if (page !== 'devices') setActiveDeviceScopeName(null);
@@ -674,7 +677,10 @@ export default function App() {
           onToggleScope={() => setScopeActive((v) => !v)}
           deviceScopeName={activePage === 'devices' ? activeDeviceScopeName : null}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onNavigate={setActivePage}
+          onNavigate={(page) => {
+            if (page === 'settings') setSettingsDirectKey(0);
+            setActivePage(page);
+          }}
           activeRightPanel={activeRightPanel}
           onToggleRightPanel={(panel) =>
             setActiveRightPanel((prev) => (prev === panel ? null : panel))
@@ -688,6 +694,7 @@ export default function App() {
           }}
           onOpenNotificationSettings={() => {
             setSettingsSection('notifications');
+            setSettingsDirectKey((k) => k + 1);
             setActivePage('settings');
           }}
           onSignOut={handleSignOut}
@@ -1045,7 +1052,7 @@ export default function App() {
         )}
 
         {activePage === 'object-storage' && (
-          <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-3 pb-6 bg-[#161616]">
+          <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-3 pb-24 md:pb-6 bg-[#161616]">
             <h1 className="text-[15.5px] font-bold text-white mb-4">Object storage</h1>
             <div className="border-t border-[#2E2E2E] pt-10 text-[13px] text-[#8E8E8E]">
               No object storage buckets configured yet.
@@ -1061,6 +1068,7 @@ export default function App() {
             binRetentionDays={profile.preferences?.binRetentionDays ?? 7}
             onOpenRetentionSettings={() => {
               setSettingsSection('files');
+              setSettingsDirectKey((k) => k + 1);
               setActivePage('settings');
               setTimeout(() => {
                 document.getElementById('settings-bin')?.scrollIntoView({
@@ -1098,6 +1106,12 @@ export default function App() {
             fileCount={files.filter((f) => !isFileEffectivelyTrashed(f, folderMap)).length}
             folderCount={folders.filter((f) => !isFolderTrashed(f, folderMap)).length}
             onProfileUpdated={setProfile}
+            onBack={() => setActivePage('drive')}
+            onOpenUpgrade={() => setUpgradeOpen(true)}
+            onRefreshWorkspace={async () => {
+              await Promise.all([refreshProfile(), loadWorkspace(profile.id)]);
+            }}
+            onSignOut={handleSignOut}
           />
         )}
 
@@ -1111,6 +1125,7 @@ export default function App() {
             storageBucket={publicConfig.storageBucket}
             activeSection={settingsSection}
             onSelectSection={setSettingsSection}
+            directSectionKey={settingsDirectKey}
             onBackToDrive={() => setActivePage('drive')}
             onNavigate={setActivePage}
             onOpenUpgrade={() => setUpgradeOpen(true)}
@@ -1136,7 +1151,7 @@ export default function App() {
 
       {/* Upload Progress Toast */}
       {uploadProgress && (
-        <div className="fixed bottom-5 right-5 z-50 w-72 bg-[#1E1E1E] border border-[#383838] rounded-[6px] p-4 shadow-2xl">
+        <div className="fixed bottom-[72px] md:bottom-5 left-4 right-4 md:left-auto md:right-5 z-50 md:w-72 bg-[#1E1E1E] border border-[#383838] rounded-[6px] p-4 shadow-2xl">
           <div className="flex items-center justify-between text-[13px] mb-2">
             <span className="font-semibold text-white">Uploading files...</span>
             <span className="text-[#A3A3A3] tabular-nums">
@@ -1229,6 +1244,15 @@ export default function App() {
         onSelectPlan={async (planName) => {
           const updated = await cloudClient.updateProfile(profile.id, { planName });
           setProfile(updated);
+        }}
+      />
+
+      <MobileBottomNav
+        activePage={activePage}
+        onNavigate={(page) => {
+          setActivePage(page);
+          if (page !== 'drive') setCurrentFolderId(null);
+          if (page !== 'devices') setActiveDeviceScopeName(null);
         }}
       />
     </div>

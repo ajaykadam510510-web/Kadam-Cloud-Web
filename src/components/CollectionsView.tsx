@@ -179,7 +179,7 @@ export function CollectionsView({
       .filter((f): f is CloudFile => Boolean(f));
 
     return (
-      <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-6">
+      <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-0 md:pb-6">
         <div className="flex items-center justify-between gap-3 mb-5 flex-wrap">
           <div className="flex items-center gap-3">
             <button
@@ -208,7 +208,7 @@ export function CollectionsView({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto">
+        <div className="flex-1 overflow-y-auto pb-24 md:pb-0">
           {albumFiles.length === 0 ? (
             <div className="py-16 text-center border border-dashed border-[#2B2B2B] rounded-[6px]">
               <p className="text-[15px] font-semibold text-white mb-1">Album is empty</p>
@@ -257,7 +257,7 @@ export function CollectionsView({
 
         {pickerOpen && (
           <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-            <div className="w-full max-w-lg bg-[#1E1E1E] border border-[#323232] rounded-[8px] overflow-hidden">
+            <div className="w-full max-w-lg max-h-[90dvh] flex flex-col bg-[#1E1E1E] border border-[#323232] rounded-[8px] overflow-hidden">
               <div className="px-5 py-4 border-b border-[#2C2C2C] flex items-center justify-between">
                 <h2 className="text-[15px] font-bold text-white">Add photos to {selectedAlbum.name}</h2>
                 <button
@@ -312,7 +312,7 @@ export function CollectionsView({
   // Detail View for Selected Playlist
   if (selectedPlaylist) {
     return (
-      <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-6">
+      <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-0 md:pb-6">
         <div className="flex items-center justify-between gap-3 mb-5 flex-wrap">
           <div className="flex items-center gap-3">
             <button
@@ -344,7 +344,7 @@ export function CollectionsView({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 flex-1 min-h-0 overflow-y-auto">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 flex-1 min-h-0 overflow-y-auto pb-24 md:pb-0">
           {/* Embedded Media Player */}
           <div className="lg:col-span-2 bg-[#1A1A1A] border border-[#2A2A2A] rounded-[6px] p-4 flex flex-col">
             {currentTrack ? (
@@ -469,7 +469,7 @@ export function CollectionsView({
 
         {pickerOpen && (
           <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-            <div className="w-full max-w-lg bg-[#1E1E1E] border border-[#323232] rounded-[8px] overflow-hidden">
+            <div className="w-full max-w-lg max-h-[90dvh] flex flex-col bg-[#1E1E1E] border border-[#323232] rounded-[8px] overflow-hidden">
               <div className="px-5 py-4 border-b border-[#2C2C2C] flex items-center justify-between">
                 <h2 className="text-[15px] font-bold text-white">
                   Add media to {selectedPlaylist.name}
@@ -527,7 +527,7 @@ export function CollectionsView({
   const list = kind === 'albums' ? filteredAlbums : filteredPlaylists;
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-3 pb-6">
+    <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-3 pb-0 md:pb-6">
       {list.length > 0 && (
         <>
           <div className="flex items-center justify-between gap-3 mb-5">
@@ -551,7 +551,7 @@ export function CollectionsView({
         </>
       )}
 
-      <div className="flex-1 overflow-y-auto flex flex-col">
+      <div className="flex-1 overflow-y-auto flex flex-col pb-24 md:pb-0">
         {list.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center py-16 px-4 text-center">
             {kind === 'albums' ? (
@@ -585,7 +585,7 @@ export function CollectionsView({
             </button>
           </div>
         ) : kind === 'albums' ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
             {filteredAlbums.map((album) => {
               const coverFile = album.coverFileId ? fileMap.get(album.coverFileId) : undefined;
               return (
@@ -625,7 +625,7 @@ export function CollectionsView({
             })}
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
             {filteredPlaylists.map((playlist) => (
               <div
                 key={playlist.id}
@@ -672,7 +672,7 @@ export function CollectionsView({
       {/* Create Modal */}
       {createOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-[15px] font-bold text-white">
                 {kind === 'albums' ? 'Create album' : 'Create playlist'}

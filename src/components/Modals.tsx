@@ -67,7 +67,7 @@ export function NewFolderModal({
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-md bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5"
+        className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5"
       >
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-[15px] font-bold text-white">New folder</h2>
@@ -141,7 +141,7 @@ export function RenameModal({
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-md bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5"
+        className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5"
       >
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-[15px] font-bold text-white">Rename {label}</h2>
@@ -204,7 +204,7 @@ export function ShareModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
+      <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-[15px] font-bold text-white">Share link ready</h2>
           <button type="button" onClick={onClose} className="text-[#8E8E8E] hover:text-white">
@@ -217,7 +217,7 @@ export function ShareModal({
             type="text"
             readOnly
             value={url}
-            className="flex-1 h-[38px] px-3 bg-[#141414] border border-[#353535] rounded-[4px] text-[12.5px] text-[#E5E5E5] font-mono outline-none"
+            className="flex-1 min-w-0 h-[38px] px-3 bg-[#141414] border border-[#353535] rounded-[4px] text-[12.5px] text-[#E5E5E5] font-mono outline-none"
           />
           <button
             type="button"
@@ -614,11 +614,11 @@ export function FilePreviewModal({
         </div>
 
         {/* Center Filename + File Counter Pill */}
-        <div className="absolute left-1/2 -translate-x-1/2 flex flex-col items-center justify-center max-w-[52vw] pointer-events-none">
-          <p className="text-[14.5px] font-semibold text-white truncate w-full text-center leading-tight">
+        <div className="absolute left-1/2 -translate-x-1/2 flex flex-col items-center justify-center max-w-[44vw] sm:max-w-[52vw] pointer-events-none">
+          <p className="text-[13.5px] sm:text-[14.5px] font-semibold text-white truncate w-full text-center leading-tight">
             {displayName}
           </p>
-          <span className="mt-0.5 px-3 py-0.5 rounded-full bg-[#242424] text-[#D4D4D4] text-[11.5px] font-medium tabular-nums">
+          <span className="mt-0.5 px-3 py-0.5 rounded-full bg-[#242424] text-[#D4D4D4] text-[11px] sm:text-[11.5px] font-medium tabular-nums">
             File {Math.max(1, currentIndex + 1)} of {Math.max(1, galleryFiles.length)}
           </span>
         </div>
@@ -642,7 +642,7 @@ export function FilePreviewModal({
             onClick={goPrev}
             disabled={!hasPrev}
             aria-label="Previous file"
-            className={`absolute left-3 md:left-5 z-20 p-2.5 rounded-full transition-colors ${
+            className={`absolute left-1.5 sm:left-3 md:left-5 z-20 p-2 sm:p-2.5 rounded-full transition-colors ${
               hasPrev
                 ? 'text-[#E5E5E5] hover:text-white hover:bg-white/10'
                 : 'text-[#555555] cursor-not-allowed'
@@ -653,7 +653,7 @@ export function FilePreviewModal({
         )}
 
         <div
-          className={`w-full h-full flex items-center justify-center px-14 py-2 overflow-hidden ${
+          className={`w-full h-full flex items-center justify-center px-3 sm:px-14 py-2 overflow-hidden ${
             isImageFile && zoomScale > 1
               ? dragging
                 ? 'cursor-grabbing'
@@ -795,7 +795,7 @@ export function FilePreviewModal({
             onClick={goNext}
             disabled={!hasNext}
             aria-label="Next file"
-            className={`absolute right-3 md:right-5 z-20 p-2.5 rounded-full transition-colors ${
+            className={`absolute right-1.5 sm:right-3 md:right-5 z-20 p-2 sm:p-2.5 rounded-full transition-colors ${
               hasNext
                 ? 'text-[#E5E5E5] hover:text-white hover:bg-white/10'
                 : 'text-[#555555] cursor-not-allowed'
@@ -807,7 +807,7 @@ export function FilePreviewModal({
 
         {/* Optional File Details Side Drawer */}
         {infoOpen && (
-          <aside className="absolute right-0 top-0 bottom-0 w-72 bg-[#161616]/95 border-l border-[#2B2B2B] p-5 z-30 overflow-y-auto backdrop-blur-sm">
+          <aside className="absolute right-0 top-0 bottom-0 w-[min(100vw,288px)] bg-[#161616]/95 border-l border-[#2B2B2B] p-5 z-30 overflow-y-auto backdrop-blur-sm">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-[14px] font-bold text-white">File details</h3>
               <button
@@ -973,7 +973,7 @@ export function CollectionPickerModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
+      <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-[15px] font-bold text-white">
             {target.kind === 'album'
@@ -1075,7 +1075,7 @@ export function UpgradeModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
+      <div className="w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-[15px] font-bold text-white">Kadam Cloud Storage Plans</h2>
           <button type="button" onClick={onClose} className="text-[#8E8E8E] hover:text-white">
@@ -1088,7 +1088,7 @@ export function UpgradeModal({
             return (
               <div
                 key={plan.name}
-                className={`p-4 rounded-[6px] border flex items-center justify-between gap-4 ${
+                className={`p-4 rounded-[6px] border flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 ${
                   active ? 'bg-[#262626] border-white' : 'bg-[#141414] border-[#2E2E2E]'
                 }`}
               >
@@ -1191,7 +1191,7 @@ export function FolderDestinationModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
+      <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-[15px] font-bold text-white">
             {mode === 'move' ? 'Move' : 'Copy'} {itemCount} {itemCount === 1 ? 'item' : 'items'}
@@ -1323,15 +1323,15 @@ export function SharePickerModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-[#1E1E1E] border border-[#323232] rounded-[8px] overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#2C2C2C] flex items-center justify-between">
+      <div className="w-full max-w-lg max-h-[90dvh] flex flex-col bg-[#1E1E1E] border border-[#323232] rounded-[8px] overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#2C2C2C] flex items-center justify-between shrink-0">
           <h2 className="text-[15px] font-bold text-white">Create new share link</h2>
           <button type="button" onClick={onClose} className="text-[#8E8E8E] hover:text-white">
             <X size={18} />
           </button>
         </div>
 
-        <div className="p-4 border-b border-[#262626]">
+        <div className="p-4 border-b border-[#262626] shrink-0">
           <input
             type="text"
             autoFocus
@@ -1342,7 +1342,7 @@ export function SharePickerModal({
           />
         </div>
 
-        <div className="max-h-80 overflow-y-auto divide-y divide-[#252525] p-2">
+        <div className="flex-1 max-h-80 overflow-y-auto divide-y divide-[#252525] p-2">
           {activeFolders.length === 0 && activeFiles.length === 0 ? (
             <p className="py-8 text-center text-[13px] text-[#8E8E8E]">
               No matching files or folders found in Cloud drive.

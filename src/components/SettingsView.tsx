@@ -11,17 +11,20 @@ import {
   EyeOff,
   Folder,
   Globe,
+  Headphones,
   Info,
   Lock,
   LogOut,
   MessageSquare,
   Monitor,
+  Palette,
   RefreshCw,
   Shield,
   Trash2,
   UserCircle2,
   X,
 } from 'lucide-react';
+import { MobileBottomSheet, MobileRadioCircle } from './MobileBottomSheet';
 import {
   AppPage,
   CloudFile,
@@ -444,6 +447,7 @@ interface SettingsViewProps {
   usedBytes: number;
   storageBucket: string;
   activeSection: SettingsSectionId;
+  directSectionKey?: number;
   onSelectSection: (section: SettingsSectionId) => void;
   onBackToDrive: () => void;
   onNavigate: (page: AppPage) => void;
@@ -460,6 +464,7 @@ export function SettingsView({
   usedBytes,
   storageBucket,
   activeSection,
+  directSectionKey = 0,
   onSelectSection,
   onBackToDrive,
   onNavigate,
@@ -625,6 +630,23 @@ export function SettingsView({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletingAccount, setDeletingAccount] = useState(false);
+
+  // Mobile drilldown state & bottom sheets
+  const [mobileSubView, setMobileSubView] = useState<'menu' | 'section'>(() =>
+    directSectionKey > 0 ? 'section' : 'menu'
+  );
+  const [appearanceSheetOpen, setAppearanceSheetOpen] = useState(false);
+  const [aboutSheetOpen, setAboutSheetOpen] = useState(false);
+  const [supportSheetOpen, setSupportSheetOpen] = useState(false);
+  const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
+
+  useEffect(() => {
+    if (directSectionKey > 0) {
+      setMobileSubView('section');
+    } else {
+      setMobileSubView('menu');
+    }
+  }, [directSectionKey]);
 
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
@@ -872,40 +894,182 @@ export function SettingsView({
         ? 'Chrome on Desktop'
         : 'Web Browser Session';
 
-  return (
-    <div className="flex-1 overflow-y-auto px-4 sm:px-8 pt-2 pb-12">
-      <div className="max-w-[780px] mx-auto">
-        {/* Mobile Back & Section Switcher */}
-        <div className="md:hidden mb-4 space-y-3">
-          <button
-            type="button"
-            onClick={onBackToDrive}
-            className="inline-flex items-center gap-1.5 text-[13px] text-[#A3A3A3] hover:text-white"
-          >
-            <ArrowLeft size={14} />
-            <span>Back to Cloud drive</span>
-          </button>
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-            {SETTINGS_NAV.map((item) => {
-              const active = activeSection === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onSelectSection(item.id)}
-                  className={`px-3 py-1.5 rounded-[4px] text-[12.5px] whitespace-nowrap transition-colors ${
-                    active
-                      ? 'bg-[#2B2B2B] text-white font-semibold'
-                      : 'bg-[#1B1B1B] text-[#B3B3B3] hover:text-white'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+  const activeSectionMeta = SETTINGS_NAV.find((item) => item.id === activeSection);
 
+  return (
+    <div className="flex-1 overflow-y-auto px-4 sm:px-8 pt-2 pb-24 md:pb-12 bg-[#141414]">
+      <div className="max-w-[780px] mx-auto">
+        {/* Mobile Settings Root Menu (matching cc2d1463.jpg) */}
+        {mobileSubView === 'menu' && (
+          <div className="md:hidden pb-8">
+            <div className="h-[52px] flex items-center -ml-2">
+              <button
+                type="button"
+                onClick={onBackToDrive}
+                aria-label="Back"
+                className="w-11 h-11 rounded-full flex items-center justify-center text-white active:bg-[#242424] transition-colors"
+              >
+                <ArrowLeft size={22} strokeWidth={1.8} />
+              </button>
+            </div>
+
+            <h1 className="text-[22px] font-bold text-white tracking-tight mt-1 mb-4">
+              Settings
+            </h1>
+
+            <div className="space-y-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectSection('notifications');
+                  setMobileSubView('section');
+                }}
+                className="w-full min-h-[52px] flex items-center justify-between py-2 text-left active:bg-[#1E1E1E] rounded-[8px] px-1 -mx-1 transition-colors"
+              >
+                <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
+                  <Bell size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
+                  <span>Notifications</span>
+                </span>
+                <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectSection('security');
+                  setMobileSubView('section');
+                }}
+                className="w-full min-h-[52px] flex items-center justify-between py-2 text-left active:bg-[#1E1E1E] rounded-[8px] px-1 -mx-1 transition-colors"
+              >
+                <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
+                  <Lock size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
+                  <span>Security</span>
+                </span>
+                <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectSection('files');
+                  setMobileSubView('section');
+                }}
+                className="w-full min-h-[52px] flex items-center justify-between py-2 text-left active:bg-[#1E1E1E] rounded-[8px] px-1 -mx-1 transition-colors"
+              >
+                <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
+                  <Folder size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
+                  <span>File management</span>
+                </span>
+                <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAppearanceSheetOpen(true)}
+                className="w-full min-h-[52px] flex items-center justify-between py-2 text-left active:bg-[#1E1E1E] rounded-[8px] px-1 -mx-1 transition-colors"
+              >
+                <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
+                  <Palette size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
+                  <span>Appearance</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectSection('plan');
+                  setMobileSubView('section');
+                }}
+                className="w-full min-h-[52px] flex items-center justify-between py-2 text-left active:bg-[#1E1E1E] rounded-[8px] px-1 -mx-1 transition-colors"
+              >
+                <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
+                  <Shield size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
+                  <span>Plan &amp; storage</span>
+                </span>
+                <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectSection('transfers');
+                  setMobileSubView('section');
+                }}
+                className="w-full min-h-[52px] flex items-center justify-between py-2 text-left active:bg-[#1E1E1E] rounded-[8px] px-1 -mx-1 transition-colors"
+              >
+                <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
+                  <ArrowUpDown size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
+                  <span>Transfers</span>
+                </span>
+                <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectSection('contacts');
+                  setMobileSubView('section');
+                }}
+                className="w-full min-h-[52px] flex items-center justify-between py-2 text-left active:bg-[#1E1E1E] rounded-[8px] px-1 -mx-1 transition-colors"
+              >
+                <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
+                  <MessageSquare size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
+                  <span>Contacts and notes</span>
+                </span>
+                <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
+              </button>
+            </div>
+
+            <h2 className="text-[18px] font-bold text-white mt-6 mb-2">More info</h2>
+
+            <div className="space-y-0.5">
+              <button
+                type="button"
+                onClick={() => setAboutSheetOpen(true)}
+                className="w-full min-h-[52px] flex items-center justify-between py-2 text-left active:bg-[#1E1E1E] rounded-[8px] px-1 -mx-1 transition-colors"
+              >
+                <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
+                  <span className="w-[22px] h-[22px] rounded-full border-[1.75px] border-[#E5E5E5] flex items-center justify-center text-[11px] font-bold text-[#E5E5E5] shrink-0">
+                    K
+                  </span>
+                  <span>About Kadam Cloud</span>
+                </span>
+                <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSupportSheetOpen(true)}
+                className="w-full min-h-[52px] flex items-center justify-between py-2 text-left active:bg-[#1E1E1E] rounded-[8px] px-1 -mx-1 transition-colors"
+              >
+                <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
+                  <Headphones size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
+                  <span>Support</span>
+                </span>
+                <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Mobile Section Drilldown Sticky Top Bar */}
+        {mobileSubView === 'section' && (
+          <div className="md:hidden h-[52px] flex items-center gap-2 -mx-4 px-2 mb-4 border-b border-[#242424] sticky top-0 bg-[#141414]/95 backdrop-blur z-20">
+            <button
+              type="button"
+              onClick={() => setMobileSubView('menu')}
+              aria-label="Back to Settings"
+              className="w-11 h-11 rounded-full flex items-center justify-center text-white active:bg-[#242424] transition-colors shrink-0"
+            >
+              <ArrowLeft size={22} strokeWidth={1.8} />
+            </button>
+            <h1 className="text-[18px] font-bold text-white truncate">
+              {activeSectionMeta?.label || 'Settings'}
+            </h1>
+          </div>
+        )}
+
+        <div className={mobileSubView === 'menu' ? 'hidden md:block' : 'block'}>
         {/* Status / Error Banner */}
         {errorMsg && (
           <div className="mb-4 px-4 py-2.5 rounded-[4px] bg-[#D91B23]/15 border border-[#D91B23]/40 text-[#FCA5A5] text-[13px] flex items-center justify-between">
@@ -1479,13 +1643,13 @@ export function SettingsView({
               </div>
 
               <div className="rounded-[8px] border border-[#2C2C2C] bg-[#181818] overflow-hidden">
-                <div className="grid grid-cols-4 px-5 py-3 text-[12px] text-[#9A9A9A] border-b border-[#262626]">
+                <div className="grid grid-cols-4 gap-2 px-3 sm:px-5 py-3 text-[11.5px] sm:text-[12px] text-[#9A9A9A] border-b border-[#262626]">
                   <span>Category</span>
                   <span>Items</span>
                   <span>Used size</span>
                   <span className="text-right">Status</span>
                 </div>
-                <div className="divide-y divide-[#242424] text-[13px]">
+                <div className="divide-y divide-[#242424] text-[12px] sm:text-[13px]">
                   {[
                     {
                       label: 'Photos',
@@ -1512,11 +1676,13 @@ export function SettingsView({
                       status: 'Recoverable',
                     },
                   ].map((row) => (
-                    <div key={row.label} className="grid grid-cols-4 px-5 py-3 items-center">
-                      <span className="text-white font-medium">{row.label}</span>
-                      <span className="text-[#B3B3B3] tabular-nums">{row.count}</span>
-                      <span className="text-[#D4D4D4] tabular-nums">{row.size}</span>
-                      <span className="text-right text-[#17C9A5] text-[12px]">{row.status}</span>
+                    <div key={row.label} className="grid grid-cols-4 gap-2 px-3 sm:px-5 py-3 items-center">
+                      <span className="text-white font-medium truncate">{row.label}</span>
+                      <span className="text-[#B3B3B3] tabular-nums truncate">{row.count}</span>
+                      <span className="text-[#D4D4D4] tabular-nums truncate">{row.size}</span>
+                      <span className="text-right text-[#17C9A5] text-[11.5px] sm:text-[12px]">
+                        {row.status}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -2852,7 +3018,140 @@ export function SettingsView({
             </section>
           </div>
         )}
+        </div>
       </div>
+
+      {/* Mobile Appearance Bottom Sheet */}
+      <MobileBottomSheet
+        open={appearanceSheetOpen}
+        onClose={() => setAppearanceSheetOpen(false)}
+        title="Appearance"
+      >
+        <div className="py-2 space-y-1">
+          {(
+            [
+              { id: 'system', label: 'System default' },
+              { id: 'dark', label: 'Dark' },
+              { id: 'light', label: 'Light' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => {
+                setAppearance(opt.id);
+                void persistPreferences({ appearance: opt.id });
+                setAppearanceSheetOpen(false);
+              }}
+              className="w-full min-h-[48px] flex items-center justify-between text-left py-2"
+            >
+              <span className="text-[15px] text-white">{opt.label}</span>
+              <MobileRadioCircle selected={appearance === opt.id} />
+            </button>
+          ))}
+        </div>
+      </MobileBottomSheet>
+
+      {/* Mobile About Kadam Cloud Bottom Sheet */}
+      <MobileBottomSheet
+        open={aboutSheetOpen}
+        onClose={() => setAboutSheetOpen(false)}
+        title="About Kadam Cloud"
+      >
+        <div className="py-3 space-y-4">
+          <div className="flex items-center gap-3.5">
+            <span className="w-11 h-11 rounded-full bg-[#D91B23] flex items-center justify-center text-white font-bold text-[20px] shrink-0">
+              K
+            </span>
+            <div>
+              <p className="text-[16px] font-bold text-white">Kadam Cloud Web</p>
+              <p className="text-[12.5px] text-[#9A9A9A]">Personal encrypted cloud storage</p>
+            </div>
+          </div>
+
+          <dl className="space-y-2.5 text-[13px] border-t border-[#2E2E2E] pt-3">
+            <div className="flex items-center justify-between gap-3">
+              <dt className="text-[#9A9A9A]">Plan</dt>
+              <dd className="text-white font-medium">{profile.planName || 'Free'}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <dt className="text-[#9A9A9A]">Storage used</dt>
+              <dd className="text-[#17C9A5] font-medium tabular-nums">
+                {formatBytes(totalOccupiedBytes)} / {formatBytes(limitBytes)}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <dt className="text-[#9A9A9A]">Storage bucket</dt>
+              <dd className="text-[#E5E5E5] font-mono text-[12px] truncate max-w-[180px]">
+                {storageBucket}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <dt className="text-[#9A9A9A]">Active items</dt>
+              <dd className="text-[#E5E5E5] tabular-nums">
+                {activeFiles.length} files · {activeFolders.length} folders
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </MobileBottomSheet>
+
+      {/* Mobile Support Bottom Sheet */}
+      <MobileBottomSheet
+        open={supportSheetOpen}
+        onClose={() => setSupportSheetOpen(false)}
+        title="Support"
+      >
+        <div className="py-3 space-y-4">
+          <p className="text-[13.5px] text-[#B3B3B3] leading-relaxed">
+            Need help with uploads, syncing devices, or storage quota? Export or copy your account
+            diagnostics below.
+          </p>
+          <div className="rounded-[8px] bg-[#141414] border border-[#2C2C2C] p-3.5 text-[12.5px] space-y-1.5">
+            <p className="text-[#9A9A9A]">
+              Account: <span className="text-white">{profile.email}</span>
+            </p>
+            <p className="text-[#9A9A9A]">
+              Bucket: <span className="text-white font-mono">{storageBucket}</span>
+            </p>
+            <p className="text-[#9A9A9A]">
+              Usage:{' '}
+              <span className="text-white tabular-nums">
+                {formatBytes(totalOccupiedBytes)} / {formatBytes(limitBytes)}
+              </span>
+            </p>
+          </div>
+          <div className="flex flex-col gap-2.5">
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(
+                    `Kadam Cloud Support\nEmail: ${profile.email}\nBucket: ${storageBucket}\nPlan: ${profile.planName}\nUsed: ${formatBytes(totalOccupiedBytes)} / ${formatBytes(limitBytes)}`
+                  );
+                  setCopiedDiagnostics(true);
+                  setTimeout(() => setCopiedDiagnostics(false), 1800);
+                } catch {
+                  // ignore
+                }
+              }}
+              className="w-full h-[44px] rounded-[6px] bg-white text-[#141414] text-[14px] font-semibold"
+            >
+              {copiedDiagnostics ? 'Diagnostics copied' : 'Copy diagnostics'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleDownloadPersonalData();
+                setSupportSheetOpen(false);
+              }}
+              className="w-full h-[44px] rounded-[6px] bg-[#262626] text-white text-[14px] font-medium"
+            >
+              Download account metadata
+            </button>
+          </div>
+        </div>
+      </MobileBottomSheet>
 
       {/* Delete Account Confirmation Modal */}
       {deleteOpen && (

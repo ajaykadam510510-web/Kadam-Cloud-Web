@@ -59,8 +59,8 @@ export function AuthScreen({ onAuthenticated, publicConfig }: AuthScreenProps) {
   };
 
   return (
-    <div className="min-h-screen bg-[#141414] text-[#F3F3F3] flex items-center justify-center p-4">
-      <div className="w-full max-w-[420px] bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-7 shadow-2xl">
+    <div className="min-h-[100dvh] bg-[#141414] text-[#F3F3F3] flex items-center justify-center p-4">
+      <div className="w-full max-w-[420px] bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-5 sm:p-7 shadow-2xl">
         {/* Brand Header */}
         <div className="flex items-center gap-3 mb-6">
           <span className="w-8 h-8 rounded-full bg-[#D91B23] flex items-center justify-center text-white font-bold text-[16px] shrink-0">
@@ -168,7 +168,7 @@ export function AuthScreen({ onAuthenticated, publicConfig }: AuthScreenProps) {
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Ajay Kadam"
-                  className="w-full h-[40px] pl-9 pr-3 bg-[#141414] border border-[#353535] focus:border-[#737373] rounded-[4px] text-[13.5px] text-white placeholder-[#666666] outline-none"
+                  className="w-full h-[44px] sm:h-[40px] pl-9 pr-3 bg-[#141414] border border-[#353535] focus:border-[#737373] rounded-[4px] text-[13.5px] text-white placeholder-[#666666] outline-none"
                 />
               </div>
             </div>
@@ -189,7 +189,7 @@ export function AuthScreen({ onAuthenticated, publicConfig }: AuthScreenProps) {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="w-full h-[40px] pl-9 pr-3 bg-[#141414] border border-[#353535] focus:border-[#737373] rounded-[4px] text-[13.5px] text-white placeholder-[#666666] outline-none"
+                className="w-full h-[44px] sm:h-[40px] pl-9 pr-3 bg-[#141414] border border-[#353535] focus:border-[#737373] rounded-[4px] text-[13.5px] text-white placeholder-[#666666] outline-none"
               />
             </div>
           </div>
@@ -226,7 +226,7 @@ export function AuthScreen({ onAuthenticated, publicConfig }: AuthScreenProps) {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Minimum 6 characters"
-                  className="w-full h-[40px] pl-9 pr-10 bg-[#141414] border border-[#353535] focus:border-[#737373] rounded-[4px] text-[13.5px] text-white placeholder-[#666666] outline-none"
+                  className="w-full h-[44px] sm:h-[40px] pl-9 pr-10 bg-[#141414] border border-[#353535] focus:border-[#737373] rounded-[4px] text-[13.5px] text-white placeholder-[#666666] outline-none"
                 />
                 <button
                   type="button"
@@ -243,7 +243,7 @@ export function AuthScreen({ onAuthenticated, publicConfig }: AuthScreenProps) {
           <button
             type="submit"
             disabled={loading || !isConfigured}
-            className="w-full h-[40px] bg-white hover:bg-[#E5E5E5] disabled:opacity-50 text-[#141414] font-semibold text-[14px] rounded-[4px] transition-colors mt-2"
+            className="w-full h-[44px] sm:h-[40px] bg-white hover:bg-[#E5E5E5] disabled:opacity-50 text-[#141414] font-semibold text-[14px] rounded-[4px] transition-colors mt-2"
           >
             {loading
               ? mode === 'login'

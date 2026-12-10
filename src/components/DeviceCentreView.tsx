@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowLeft,
   ArrowLeftRight,
   ArrowRight,
   ArrowUp,
@@ -21,6 +22,7 @@ import {
   Info,
   Laptop,
   MonitorSmartphone,
+  MoreHorizontal,
   MoreVertical,
   Pause,
   Pencil,
@@ -36,6 +38,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
+import { MobileBottomSheet, MobileRadioCircle } from './MobileBottomSheet';
 import {
   CloudDeviceEntry,
   CloudFile,
@@ -283,6 +286,10 @@ export function DeviceCentreView({
   const [menuDeviceId, setMenuDeviceId] = useState<string | null>(null);
   const [infoNoteDeviceId, setInfoNoteDeviceId] = useState<string | null>(null);
   const [uploadTargetFolderId, setUploadTargetFolderId] = useState<string | null>(null);
+  const [mobileActionDeviceId, setMobileActionDeviceId] = useState<string | null>(null);
+  const [mobileDetailActionFolderId, setMobileDetailActionFolderId] = useState<string | null>(null);
+  const [mobileStatusSheetOpen, setMobileStatusSheetOpen] = useState(false);
+  const [mobileDateSheetOpen, setMobileDateSheetOpen] = useState(false);
 
   // Pairing modal state
   const [pairingOpen, setPairingOpen] = useState(false);
@@ -1196,7 +1203,7 @@ export function DeviceCentreView({
       {/* Pair / Connect Android Device Modal */}
       {pairingOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
                 <QrCode size={18} className="text-[#D91B23]" />
@@ -1355,7 +1362,7 @@ export function DeviceCentreView({
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 overflow-y-auto">
           <form
             onSubmit={handleSubmitModal}
-            className="w-full max-w-lg bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5 my-6"
+            className="w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5 my-4"
           >
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-[15.5px] font-bold text-white">
@@ -1418,7 +1425,7 @@ export function DeviceCentreView({
                         placeholder="Device name (e.g. Pixel 8 or Work Laptop)"
                         className="w-full h-[38px] px-3 bg-[#141414] border border-[#353535] focus:border-[#737373] rounded-[4px] text-[13.5px] text-white outline-none"
                       />
-                      <div className="grid grid-cols-4 gap-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                         {(
                           [
                             ['android', 'Android'],
@@ -1431,7 +1438,7 @@ export function DeviceCentreView({
                             key={id}
                             type="button"
                             onClick={() => setPlatformInput(id)}
-                            className={`h-[32px] rounded-[4px] border text-[12px] font-medium transition-colors ${
+                            className={`h-[36px] sm:h-[32px] rounded-[4px] border text-[12px] font-medium transition-colors ${
                               platformInput === id
                                 ? 'bg-white border-white text-[#141414]'
                                 : 'bg-[#141414] border-[#353535] text-[#D4D4D4] hover:border-[#666666]'
@@ -1466,7 +1473,7 @@ export function DeviceCentreView({
                     <label className="block text-[12px] font-medium text-[#B3B3B3] mb-1.5">
                       Device source folders to back up
                     </label>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {DEFAULT_ANDROID_BACKUP_FOLDERS.map((folderLabel) => {
                         const checked = backupFolders.includes(folderLabel);
                         return (
@@ -1541,7 +1548,7 @@ export function DeviceCentreView({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                     {(
                       [
                         ['Backup automatically', backupAuto, setBackupAuto],
@@ -1592,7 +1599,7 @@ export function DeviceCentreView({
                     <label className="block text-[12px] font-medium text-[#B3B3B3] mb-1.5">
                       Sync direction
                     </label>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       {(
                         [
                           ['device_to_cloud', 'Device to Cloud'],
@@ -1604,7 +1611,7 @@ export function DeviceCentreView({
                           key={dirId}
                           type="button"
                           onClick={() => setSyncDirection(dirId)}
-                          className={`h-[34px] px-2 rounded-[4px] border text-[12px] font-medium transition-colors ${
+                          className={`h-[36px] sm:h-[34px] px-2 rounded-[4px] border text-[12px] font-medium transition-colors ${
                             syncDirection === dirId
                               ? 'bg-white border-white text-[#141414]'
                               : 'bg-[#141414] border-[#353535] text-[#D4D4D4]'
@@ -1633,7 +1640,7 @@ export function DeviceCentreView({
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <button
                       type="button"
                       onClick={() => setSyncAuto((v) => !v)}
@@ -1760,9 +1767,12 @@ export function DeviceCentreView({
       DATE_FILTER_OPTIONS.find((opt) => opt.id === detailDateFilter) || DATE_FILTER_OPTIONS[0];
     const syncRules = device.syncConfigs || [];
     const backupRuns = device.backupHistory || [];
+    const mobileDetailFolderRow = mobileDetailActionFolderId
+      ? detailFolderRows.find((r) => r.folder.id === mobileDetailActionFolderId) || null
+      : null;
 
     return (
-      <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-6 relative">
+      <div className="flex-1 flex flex-col min-h-0 md:px-6 md:pt-2 md:pb-6 relative">
         <input
           ref={uploadInputRef}
           type="file"
@@ -1777,6 +1787,547 @@ export function DeviceCentreView({
           }}
         />
 
+        {/* Mobile Device Detail View */}
+        <div className="md:hidden flex-1 flex flex-col min-h-0 overflow-y-auto px-4 pt-2 pb-24">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <button
+              type="button"
+              onClick={() => setActiveDeviceId(null)}
+              className="min-h-[40px] -ml-2 px-2 rounded-full inline-flex items-center gap-1.5 text-[14px] font-medium text-[#CFCFCF] active:bg-[#242424]"
+            >
+              <ArrowLeft size={18} />
+              <span>Device centre</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setInspectorOpen(true)}
+              aria-label="Device details"
+              className="w-11 h-11 -mr-2 rounded-full flex items-center justify-center text-[#D4D4D4] active:bg-[#242424]"
+            >
+              <Info size={20} />
+            </button>
+          </div>
+
+          {/* Mobile Device Summary Header Card */}
+          <div className="bg-[#1C1C1C] border border-[#282828] rounded-[12px] p-4 mb-4">
+            <div className="flex items-start gap-3.5">
+              <div className="w-11 h-11 rounded-[8px] bg-[#242424] border border-[#323232] flex items-center justify-center text-[#D4D4D4] shrink-0">
+                <DeviceIcon size={22} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h1 className="text-[18px] font-bold text-white truncate">{device.name}</h1>
+                {effectiveStatus === 'attention' ? (
+                  <div className="mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#7A1B22] text-white text-[11.5px] font-medium">
+                    <AlertTriangle size={12} className="shrink-0" />
+                    <span>Attention needed</span>
+                  </div>
+                ) : (
+                  <p className="text-[12.5px] text-[#8E8E8E] mt-0.5 flex items-center gap-1.5 flex-wrap">
+                    <span
+                      className={`inline-flex items-center gap-1 font-medium ${
+                        effectiveStatus === 'active' ? 'text-[#4ADE80]' : 'text-[#A3A3A3]'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          effectiveStatus === 'active' ? 'bg-[#4ADE80]' : 'bg-[#737373]'
+                        }`}
+                      />
+                      {effectiveStatus === 'paused'
+                        ? 'Paused'
+                        : effectiveStatus === 'disconnected'
+                          ? 'Disconnected'
+                          : 'Active'}
+                    </span>
+                    <span>·</span>
+                    <span className="truncate">
+                      {device.deviceModel || PLATFORM_LABELS[device.platform]}
+                    </span>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {effectiveStatus === 'attention' && effectiveNote && (
+              <p className="mt-3 text-[12px] text-[#FCA5A5] bg-[#2B1B1D] border border-[#5B262B] rounded-[6px] px-3 py-2">
+                {effectiveNote}
+              </p>
+            )}
+
+            <div className="grid grid-cols-2 gap-2.5 mt-4">
+              <button
+                type="button"
+                onClick={() => onOpenModal('backup')}
+                className="h-[40px] px-3 rounded-[6px] bg-white active:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center justify-center gap-1.5"
+              >
+                <HardDriveUpload size={15} strokeWidth={2.1} />
+                <span>Add backup</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenModal('sync')}
+                className="h-[40px] px-3 rounded-[6px] bg-[#262626] active:bg-[#323232] text-white font-semibold text-[13.5px] inline-flex items-center justify-center gap-1.5"
+              >
+                <RefreshCw size={14} strokeWidth={2} />
+                <span>Add sync</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Mobile Segmented Tabs */}
+          <div className="grid grid-cols-3 bg-[#222222] rounded-full p-0.5 border border-[#2C2C2C] mb-3 shrink-0">
+            {(
+              [
+                ['folders', `Folders (${detailFolderRows.length})`],
+                ['sync', `Sync (${syncRules.length})`],
+                ['history', `History (${backupRuns.length})`],
+              ] as const
+            ).map(([tabId, label]) => (
+              <button
+                key={tabId}
+                type="button"
+                onClick={() => setDetailTab(tabId)}
+                className={`h-[34px] px-2 rounded-full text-[12.5px] transition-colors truncate ${
+                  detailTab === tabId
+                    ? 'bg-[#141414] text-white font-semibold shadow-sm'
+                    : 'text-[#BDBDBD]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {detailTab === 'folders' && (
+            <>
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <button
+                  type="button"
+                  onClick={() => setMobileDateSheetOpen(true)}
+                  className="h-[32px] px-3.5 rounded-full bg-[#242424] text-[12.5px] text-[#E5E5E5] inline-flex items-center gap-1.5"
+                >
+                  <span>
+                    {detailDateFilter === 'all'
+                      ? 'Date added'
+                      : activeDateOption.label}
+                  </span>
+                  <ChevronDown size={13} className="text-[#A3A3A3]" />
+                </button>
+              </div>
+
+              {detailFolderRows.length === 0 ? (
+                <div className="py-12 flex flex-col items-center justify-center text-center px-4">
+                  <FolderOpen size={32} className="text-[#737373] mb-3" />
+                  <p className="text-[15px] font-semibold text-white">No synced folders yet</p>
+                  <p className="text-[13px] text-[#8E8E8E] mt-1">
+                    Add a backup or sync folder using the buttons above.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-[#222222]">
+                  {detailFolderRows.map(
+                    ({ folder, displayName, sizeBytes, folderKind, typeLabel, folderStatus }) => (
+                      <div
+                        key={folder.id}
+                        className="min-h-[62px] py-2 flex items-center justify-between gap-2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onOpenFolderInDrive(folder.id)}
+                          className="flex-1 min-w-0 flex items-center gap-3 text-left"
+                        >
+                          <div className="relative shrink-0">
+                            <FolderGraphic
+                              variant={folderKind === 'camera' ? 'camera' : 'folder'}
+                              size={30}
+                            />
+                            {folderKind === 'sync' && (
+                              <span className="absolute left-1/2 top-[56%] -translate-x-1/2 -translate-y-1/2 text-[#1E1E1E]">
+                                <RefreshCw size={10} strokeWidth={2.5} />
+                              </span>
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-[14.5px] font-medium text-white truncate">
+                              {displayName}
+                            </p>
+                            <p className="text-[12px] text-[#8E8E8E] mt-0.5 truncate">
+                              <span
+                                className={
+                                  folderStatus === 'active'
+                                    ? 'text-[#4ADE80]'
+                                    : folderStatus === 'disabled'
+                                      ? 'text-[#F59E0B]'
+                                      : 'text-[#8E8E8E]'
+                                }
+                              >
+                                {folderStatus === 'offline'
+                                  ? 'Offline'
+                                  : folderStatus === 'disabled'
+                                    ? 'Disabled'
+                                    : 'Active'}
+                              </span>
+                              {' · '}
+                              {typeLabel}
+                              {' · '}
+                              <span className="tabular-nums">{formatBytes(sizeBytes)}</span>
+                            </p>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMobileDetailActionFolderId(folder.id)}
+                          aria-label={`Actions for ${displayName}`}
+                          className="w-11 h-11 -mr-2 rounded-full flex items-center justify-center text-[#C4C4C4] active:bg-[#242424] shrink-0"
+                        >
+                          <MoreHorizontal size={20} />
+                        </button>
+                      </div>
+                    )
+                  )}
+                </div>
+              )}
+            </>
+          )}
+
+          {detailTab === 'sync' && (
+            <>
+              {syncRules.length === 0 ? (
+                <div className="py-12 flex flex-col items-center justify-center text-center px-4">
+                  <RefreshCw size={30} className="text-[#737373] mb-3" />
+                  <p className="text-[15px] font-semibold text-white">No sync rules configured</p>
+                  <p className="text-[13px] text-[#8E8E8E] mt-1 mb-4">
+                    Configure a sync rule to mirror folders with Cloud drive.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('sync')}
+                    className="h-[40px] px-5 rounded-[6px] bg-white text-[#141414] text-[13.5px] font-semibold"
+                  >
+                    Add sync
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {syncRules.map((rule) => {
+                    const cloudFolder = rule.cloudFolderId
+                      ? folderMap.get(rule.cloudFolderId)
+                      : null;
+                    return (
+                      <div
+                        key={rule.id}
+                        className="p-3.5 rounded-[10px] bg-[#1C1C1C] border border-[#282828] space-y-2.5"
+                      >
+                        <div className="text-[13.5px] font-medium text-white flex items-center gap-1.5 flex-wrap break-all">
+                          <span className="font-mono text-[12px] text-[#E5E5E5]">
+                            {rule.localFolder}
+                          </span>
+                          {rule.direction === 'two_way' ? (
+                            <ArrowLeftRight size={13} className="text-[#8E8E8E] shrink-0" />
+                          ) : (
+                            <ArrowRight size={13} className="text-[#8E8E8E] shrink-0" />
+                          )}
+                          <span>
+                            {cloudFolder ? getDisplayFolderName(cloudFolder) : 'Cloud drive'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-[12px] text-[#8E8E8E] flex-wrap">
+                          <span
+                            className={
+                              rule.status === 'error'
+                                ? 'text-[#FCA5A5]'
+                                : rule.status === 'paused'
+                                  ? 'text-[#A3A3A3]'
+                                  : 'text-[#4ADE80]'
+                            }
+                          >
+                            {rule.status === 'error'
+                              ? 'Attention needed'
+                              : rule.status === 'paused'
+                                ? 'Paused'
+                                : 'Active'}
+                          </span>
+                          <span>·</span>
+                          <span>{rule.filesSynced} synced</span>
+                          {rule.wifiOnly && <span>· Wi-Fi only</span>}
+                        </div>
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void toggleSyncRuleStatus(device, rule.id)}
+                            className="flex-1 h-[36px] rounded-[6px] bg-[#262626] text-white text-[13px] font-medium inline-flex items-center justify-center gap-1.5"
+                          >
+                            {rule.status === 'paused' ? (
+                              <>
+                                <Play size={13} /> Resume
+                              </>
+                            ) : (
+                              <>
+                                <Pause size={13} /> Pause
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void removeSyncRule(device, rule.id)}
+                            className="h-[36px] px-4 rounded-[6px] bg-[#2A1A1C] text-[#FCA5A5] text-[13px] font-medium"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+
+          {detailTab === 'history' && (
+            <>
+              {backupRuns.length === 0 ? (
+                <div className="py-12 flex flex-col items-center justify-center text-center px-4">
+                  <History size={30} className="text-[#737373] mb-3" />
+                  <p className="text-[15px] font-semibold text-white">No backup runs recorded</p>
+                  <p className="text-[13px] text-[#8E8E8E] mt-1">
+                    Backup history appears after scheduled runs or uploads to this device.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {backupRuns.map((run) => (
+                    <div
+                      key={run.id}
+                      className="p-3.5 rounded-[10px] bg-[#1C1C1C] border border-[#282828] space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13.5px] font-medium text-white tabular-nums">
+                          {formatDateTime(run.startedAt)}
+                        </span>
+                        <span
+                          className={`text-[12px] font-semibold ${
+                            run.status === 'completed'
+                              ? 'text-[#4ADE80]'
+                              : run.status === 'failed'
+                                ? 'text-[#FCA5A5]'
+                                : 'text-[#A3A3A3]'
+                          }`}
+                        >
+                          {run.status === 'completed'
+                            ? 'Completed'
+                            : run.status === 'failed'
+                              ? 'Failed'
+                              : run.status === 'in_progress'
+                                ? 'In progress'
+                                : 'Cancelled'}
+                        </span>
+                      </div>
+                      <p className="text-[12.5px] text-[#9A9A9A] tabular-nums">
+                        {run.filesUploaded} files · {formatBytes(run.totalBytes)}
+                        {run.durationSec ? ` · ${run.durationSec}s` : ''}
+                      </p>
+                      {run.errorDetails && (
+                        <p className="text-[12px] text-[#FCA5A5]">{run.errorDetails}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Mobile Date Added Bottom Sheet */}
+        <MobileBottomSheet
+          open={mobileDateSheetOpen}
+          onClose={() => setMobileDateSheetOpen(false)}
+          title="Date added"
+        >
+          <div className="py-2 space-y-1">
+            {DATE_FILTER_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setDetailDateFilter(opt.id);
+                  setMobileDateSheetOpen(false);
+                }}
+                className="w-full min-h-[48px] flex items-center justify-between text-left py-2"
+              >
+                <span className="text-[15px] text-white">
+                  {opt.id === 'all' ? 'Any time' : opt.label}
+                </span>
+                <MobileRadioCircle selected={detailDateFilter === opt.id} />
+              </button>
+            ))}
+          </div>
+        </MobileBottomSheet>
+
+        {/* Mobile Folder Action Bottom Sheet */}
+        <MobileBottomSheet
+          open={Boolean(mobileDetailFolderRow)}
+          onClose={() => setMobileDetailActionFolderId(null)}
+          title={mobileDetailFolderRow?.displayName}
+        >
+          {mobileDetailFolderRow && (
+            <div className="py-2 space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileDetailActionFolderId(null);
+                  onOpenFolderInDrive(mobileDetailFolderRow.folder.id);
+                }}
+                className="w-full min-h-[48px] flex items-center gap-3.5 text-left text-[15px] text-white"
+              >
+                <FolderOpen size={19} className="text-[#D4D4D4]" />
+                <span>Open in Cloud drive</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileDetailActionFolderId(null);
+                  setUploadTargetFolderId(mobileDetailFolderRow.folder.id);
+                  uploadInputRef.current?.click();
+                }}
+                className="w-full min-h-[48px] flex items-center gap-3.5 text-left text-[15px] text-white"
+              >
+                <Upload size={19} className="text-[#D4D4D4]" />
+                <span>Upload files</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = mobileDetailFolderRow.folder.id;
+                  const status = mobileDetailFolderRow.folderStatus;
+                  setMobileDetailActionFolderId(null);
+                  void updateDeviceFolderStatus(device, id, status === 'active' ? 'offline' : 'active');
+                }}
+                className="w-full min-h-[48px] flex items-center gap-3.5 text-left text-[15px] text-white"
+              >
+                <CloudOff size={19} className="text-[#D4D4D4]" />
+                <span>
+                  {mobileDetailFolderRow.folderStatus === 'active' ? 'Mark Offline' : 'Mark Active'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = mobileDetailFolderRow.folder.id;
+                  const status = mobileDetailFolderRow.folderStatus;
+                  setMobileDetailActionFolderId(null);
+                  void updateDeviceFolderStatus(device, id, status === 'disabled' ? 'active' : 'disabled');
+                }}
+                className="w-full min-h-[48px] flex items-center gap-3.5 text-left text-[15px] text-white"
+              >
+                <Ban size={19} className="text-[#D4D4D4]" />
+                <span>
+                  {mobileDetailFolderRow.folderStatus === 'disabled' ? 'Enable sync' : 'Disable sync'}
+                </span>
+              </button>
+              <div className="my-1 border-t border-[#2E2E2E]" />
+              <button
+                type="button"
+                onClick={() => {
+                  const id = mobileDetailFolderRow.folder.id;
+                  setMobileDetailActionFolderId(null);
+                  void removeFolderFromDevice(device, id);
+                }}
+                className="w-full min-h-[48px] flex items-center gap-3.5 text-left text-[15px] text-[#F87171]"
+              >
+                <Trash2 size={19} />
+                <span>Remove from device</span>
+              </button>
+            </div>
+          )}
+        </MobileBottomSheet>
+
+        {/* Mobile Device Inspector Sheet */}
+        <MobileBottomSheet
+          open={inspectorOpen}
+          onClose={() => setInspectorOpen(false)}
+          title={device.name}
+        >
+          <div className="py-2 space-y-4">
+            <dl className="space-y-2.5 text-[13px]">
+              <div className="flex justify-between gap-3">
+                <dt className="text-[#8E8E8E]">Model</dt>
+                <dd className="text-[#E5E5E5]">
+                  {device.deviceModel || PLATFORM_LABELS[device.platform]}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-[#8E8E8E]">Contains</dt>
+                <dd className="text-[#E5E5E5] tabular-nums">
+                  {activeDeviceItem.subFolderCount} folders, {activeDeviceItem.fileCount} files
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-[#8E8E8E]">Storage usage</dt>
+                <dd className="text-[#E5E5E5] tabular-nums">
+                  {formatBytes(activeDeviceItem.totalBytes)}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-[#8E8E8E]">Last seen</dt>
+                <dd className="text-[#B3B3B3] tabular-nums">
+                  {formatDateTime(device.lastSeenAt || lastActivityAt)}
+                </dd>
+              </div>
+            </dl>
+            <div className="pt-2 border-t border-[#2E2E2E] flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectorOpen(false);
+                  setRenameTarget(device);
+                }}
+                className="w-full h-[42px] px-4 rounded-[6px] bg-[#262626] text-white text-[14px] font-medium flex items-center gap-2.5"
+              >
+                <Pencil size={15} />
+                <span>Rename device</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectorOpen(false);
+                  void updateDeviceStatus(
+                    device,
+                    device.status === 'paused' || device.status === 'disconnected'
+                      ? 'active'
+                      : 'paused'
+                  );
+                }}
+                className="w-full h-[42px] px-4 rounded-[6px] bg-[#262626] text-white text-[14px] font-medium flex items-center gap-2.5"
+              >
+                {device.status === 'paused' || device.status === 'disconnected' ? (
+                  <>
+                    <Play size={15} />
+                    <span>Resume backup</span>
+                  </>
+                ) : (
+                  <>
+                    <Pause size={15} />
+                    <span>Pause backup</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectorOpen(false);
+                  void removeDevice(device);
+                }}
+                className="w-full h-[42px] px-4 rounded-[6px] bg-[#2A1A1C] text-[#FCA5A5] text-[14px] font-medium flex items-center gap-2.5"
+              >
+                <Trash2 size={15} />
+                <span>Disconnect device</span>
+              </button>
+            </div>
+          </div>
+        </MobileBottomSheet>
+
+        {/* Desktop Device Detail View */}
+        <div className="hidden md:flex flex-1 flex-col min-h-0">
         {/* Device Header Card */}
         {!toolbarCollapsed && (
           <div className="bg-[#1C1C1C] border border-[#262626] rounded-[6px] px-5 py-4 mb-4 flex items-center justify-between gap-4 flex-wrap">
@@ -2732,6 +3283,7 @@ export function DeviceCentreView({
             </aside>
           )}
         </div>
+        </div>
 
         {renderModals()}
       </div>
@@ -2739,8 +3291,12 @@ export function DeviceCentreView({
   }
 
   // ==================== MAIN DEVICE CENTRE LIST VIEW ====================
+  const mobileDeviceTarget = mobileActionDeviceId
+    ? visibleDevices.find((item) => item.device.id === mobileActionDeviceId) || null
+    : null;
+
   return (
-    <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-6 relative bg-[#161616]">
+    <div className="flex-1 flex flex-col min-h-0 md:px-6 md:pt-2 md:pb-6 relative bg-[#161616]">
       <input
         ref={uploadInputRef}
         type="file"
@@ -2755,6 +3311,257 @@ export function DeviceCentreView({
         }}
       />
 
+      {/* Mobile Device Centre List View */}
+      <div className="md:hidden flex-1 flex flex-col min-h-0 overflow-y-auto px-4 pt-3 pb-24">
+        <div className="flex items-center gap-2.5 mb-3">
+          <button
+            type="button"
+            onClick={() => onOpenModal('backup')}
+            className="flex-1 h-[40px] px-3 rounded-[6px] bg-white active:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center justify-center gap-2 whitespace-nowrap"
+          >
+            <BackupButtonIcon />
+            <span>Add backup</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenModal('sync')}
+            className="flex-1 h-[40px] px-3 rounded-[6px] bg-[#262626] active:bg-[#323232] text-white font-semibold text-[13.5px] inline-flex items-center justify-center gap-2 whitespace-nowrap"
+          >
+            <RefreshCw size={15} strokeWidth={2} />
+            <span>Add sync</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPairingOpen(true)}
+            aria-label="Pair device via QR code"
+            className="w-[40px] h-[40px] rounded-[6px] bg-[#262626] active:bg-[#323232] text-white inline-flex items-center justify-center shrink-0"
+          >
+            <QrCode size={17} />
+          </button>
+        </div>
+
+        <h1 className="text-[22px] font-bold text-white tracking-tight mb-3">Device centre</h1>
+
+        <div className="mb-3">
+          <button
+            type="button"
+            onClick={() => setMobileStatusSheetOpen(true)}
+            className={`h-[32px] px-3.5 rounded-full text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${statusPillClass}`}
+          >
+            <span>Device status: {STATUS_LABELS[statusFilter]}</span>
+            <ChevronDown size={13} />
+          </button>
+        </div>
+
+        <div className="border-t border-[#262626] divide-y divide-[#222222]">
+          {visibleDevices.length === 0 ? (
+            <div className="py-12 px-2">
+              <p className="text-[14.5px] font-medium text-[#D4D4D4]">
+                {combinedDevices.length === 0 ? 'No active devices' : 'No matching devices'}
+              </p>
+              <p className="text-[13px] text-[#8E8E8E] mt-1">
+                {combinedDevices.length === 0
+                  ? 'Use Add backup or Add sync above to configure a device.'
+                  : 'Adjust the Device status filter or clear your search query.'}
+              </p>
+            </div>
+          ) : (
+            visibleDevices.map(
+              ({
+                device,
+                subFolderCount,
+                fileCount,
+                totalBytes,
+                effectiveStatus,
+              }) => (
+                <div
+                  key={device.id}
+                  className="min-h-[68px] py-2.5 flex items-center justify-between gap-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setActiveDeviceId(device.id)}
+                    className="flex-1 min-w-0 flex items-center gap-3.5 text-left"
+                  >
+                    <DeviceRowGraphic platform={device.platform} />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[15px] font-medium text-white truncate">{device.name}</p>
+                      {effectiveStatus === 'attention' ? (
+                        <p className="text-[12.5px] text-[#E06C75] mt-0.5 flex items-center gap-1.5">
+                          <AlertTriangle size={12} className="shrink-0" />
+                          <span>Attention needed</span>
+                        </p>
+                      ) : (
+                        <p className="text-[12.5px] mt-0.5 flex items-center gap-1.5">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              effectiveStatus === 'active' ? 'bg-[#4ADE80]' : 'bg-[#737373]'
+                            }`}
+                          />
+                          <span
+                            className={
+                              effectiveStatus === 'active' ? 'text-[#4ADE80]' : 'text-[#A3A3A3]'
+                            }
+                          >
+                            {effectiveStatus === 'paused'
+                              ? 'Paused'
+                              : effectiveStatus === 'disconnected'
+                                ? 'Disconnected'
+                                : 'Active'}
+                          </span>
+                        </p>
+                      )}
+                      <p className="text-[12px] text-[#8E8E8E] mt-0.5 tabular-nums truncate">
+                        {subFolderCount} {subFolderCount === 1 ? 'folder' : 'folders'}, {fileCount}{' '}
+                        {fileCount === 1 ? 'file' : 'files'} · {formatBytes(totalBytes)}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMobileActionDeviceId(device.id)}
+                    aria-label={`Actions for ${device.name}`}
+                    className="w-11 h-11 -mr-2 rounded-full flex items-center justify-center text-[#C4C4C4] active:bg-[#242424] shrink-0"
+                  >
+                    <MoreHorizontal size={20} />
+                  </button>
+                </div>
+              )
+            )
+          )}
+        </div>
+      </div>
+
+      {/* Mobile Device Status Filter Bottom Sheet */}
+      <MobileBottomSheet
+        open={mobileStatusSheetOpen}
+        onClose={() => setMobileStatusSheetOpen(false)}
+        title="Device status"
+      >
+        <div className="py-2 space-y-1">
+          {(['active', 'all', 'attention', 'disconnected'] as const).map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              onClick={() => {
+                setStatusFilter(opt);
+                setMobileStatusSheetOpen(false);
+              }}
+              className="w-full min-h-[48px] flex items-center justify-between text-left py-2"
+            >
+              <span className="text-[15px] text-white">{STATUS_LABELS[opt]}</span>
+              <MobileRadioCircle selected={statusFilter === opt} />
+            </button>
+          ))}
+        </div>
+      </MobileBottomSheet>
+
+      {/* Mobile Device Row Action Bottom Sheet */}
+      <MobileBottomSheet
+        open={Boolean(mobileDeviceTarget)}
+        onClose={() => setMobileActionDeviceId(null)}
+        title={mobileDeviceTarget?.device.name}
+      >
+        {mobileDeviceTarget && (
+          <div className="py-2 space-y-1">
+            <button
+              type="button"
+              onClick={() => {
+                const id = mobileDeviceTarget.device.id;
+                setMobileActionDeviceId(null);
+                setActiveDeviceId(id);
+              }}
+              className="w-full min-h-[48px] flex items-center gap-3.5 text-left text-[15px] text-white"
+            >
+              <MonitorSmartphone size={19} className="text-[#D4D4D4]" />
+              <span>Manage device</span>
+            </button>
+            {!mobileDeviceTarget.folderUnavailable && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fid = mobileDeviceTarget.device.folderId;
+                  setMobileActionDeviceId(null);
+                  onOpenFolderInDrive(fid);
+                }}
+                className="w-full min-h-[48px] flex items-center gap-3.5 text-left text-[15px] text-white"
+              >
+                <FolderOpen size={19} className="text-[#D4D4D4]" />
+                <span>Open in Cloud drive</span>
+              </button>
+            )}
+            {!mobileDeviceTarget.folderUnavailable && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fid = mobileDeviceTarget.device.folderId;
+                  setMobileActionDeviceId(null);
+                  setUploadTargetFolderId(fid);
+                  uploadInputRef.current?.click();
+                }}
+                className="w-full min-h-[48px] flex items-center gap-3.5 text-left text-[15px] text-white"
+              >
+                <Upload size={19} className="text-[#D4D4D4]" />
+                <span>Upload files to device</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                const dev = mobileDeviceTarget.device;
+                setMobileActionDeviceId(null);
+                setRenameTarget(dev);
+              }}
+              className="w-full min-h-[48px] flex items-center gap-3.5 text-left text-[15px] text-white"
+            >
+              <Pencil size={19} className="text-[#D4D4D4]" />
+              <span>Edit / Rename</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const dev = mobileDeviceTarget.device;
+                setMobileActionDeviceId(null);
+                void updateDeviceStatus(
+                  dev,
+                  dev.status === 'paused' || dev.status === 'disconnected' ? 'active' : 'paused'
+                );
+              }}
+              className="w-full min-h-[48px] flex items-center gap-3.5 text-left text-[15px] text-white"
+            >
+              {mobileDeviceTarget.device.status === 'paused' ||
+              mobileDeviceTarget.device.status === 'disconnected' ? (
+                <>
+                  <Play size={19} className="text-[#D4D4D4]" />
+                  <span>Resume {mobileDeviceTarget.device.kind}</span>
+                </>
+              ) : (
+                <>
+                  <Pause size={19} className="text-[#D4D4D4]" />
+                  <span>Pause {mobileDeviceTarget.device.kind}</span>
+                </>
+              )}
+            </button>
+            <div className="my-1 border-t border-[#2E2E2E]" />
+            <button
+              type="button"
+              onClick={() => {
+                const dev = mobileDeviceTarget.device;
+                setMobileActionDeviceId(null);
+                void removeDevice(dev);
+              }}
+              className="w-full min-h-[48px] flex items-center gap-3.5 text-left text-[15px] text-[#F87171]"
+            >
+              <Trash2 size={19} />
+              <span>Remove device</span>
+            </button>
+          </div>
+        )}
+      </MobileBottomSheet>
+
+      {/* Desktop Device Centre List View */}
+      <div className="hidden md:flex flex-1 flex-col min-h-0">
       {/* Action Buttons matching MEGA Device Centre reference */}
       {!toolbarCollapsed && (
         <div className="flex items-center gap-3 mb-4 flex-wrap">
@@ -3314,6 +4121,7 @@ export function DeviceCentreView({
             )}
           </aside>
         )}
+      </div>
       </div>
 
       {renderModals()}

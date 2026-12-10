@@ -18,14 +18,17 @@ import {
   List,
   Lock,
   Minus,
+  MoreHorizontal,
   Plus,
+  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import { CloudFile, CloudFolder, SharedLink } from '../types/cloud';
-import { formatDateTime } from '../lib/format';
+import { formatBytes, formatDateTime } from '../lib/format';
 import { getDisplayFileName, getDisplayFolderName } from '../lib/trashUtils';
 import { FileTypeIcon, FolderGraphic } from './FileIcon';
 import { SharePickerModal } from './Modals';
+import { MobileBottomSheet, MobileRadioCircle } from './MobileBottomSheet';
 import { useResolvedImageUrl } from '../lib/heicPreview';
 
 type SharedTab = 'incoming' | 'outgoing' | 'links' | 'requests';
@@ -131,6 +134,9 @@ export function SharedFilesView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [headerCollapsed, setHeaderCollapsed] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [mobileViewSortOpen, setMobileViewSortOpen] = useState(false);
+  const [pendingMobileSortAsc, setPendingMobileSortAsc] = useState(true);
+  const [mobileShareTarget, setMobileShareTarget] = useState<(typeof enriched)[number] | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -198,8 +204,278 @@ export function SharedFilesView({
     }
   };
 
+  const mobileTab: 'incoming' | 'outgoing' | 'links' =
+    activeTab === 'incoming' || activeTab === 'outgoing' ? activeTab : 'links';
+
   return (
     <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-1 pb-6">
+      {/* Mobile Native Shared Items (< md) matching screenshots eee0e299, bc6bd4da, e64d82dd */}
+      <div className="md:hidden -mx-4 flex-1 flex flex-col min-h-0">
+        <div className="px-4 pt-0.5 pb-3 shrink-0">
+          <div className="flex items-center justify-end gap-1 min-h-[36px]">
+            {onShareFile && onShareFolder && (
+              <button
+                type="button"
+                onClick={() => setPickerOpen(true)}
+                aria-label="Create new share link"
+                className="w-11 h-11 rounded-full flex items-center justify-center text-white active:bg-[#242424]"
+              >
+                <Plus size={22} strokeWidth={2} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setPendingMobileSortAsc(sortAsc);
+                setMobileViewSortOpen(true);
+              }}
+              aria-label="Sort shared items"
+              className="w-11 h-11 -mr-2 rounded-full flex items-center justify-center text-white active:bg-[#242424]"
+            >
+              <SlidersHorizontal size={20} strokeWidth={1.9} />
+            </button>
+          </div>
+
+          <h1 className="text-[22px] font-bold text-white tracking-tight mb-4">Shared items</h1>
+
+          {/* 3-Tab Segmented Pill Container */}
+          <div className="p-1 rounded-[10px] bg-[#222222] grid grid-cols-3 gap-1">
+            {(
+              [
+                ['incoming', 'Incoming'],
+                ['outgoing', 'Outgoing'],
+                ['links', 'Links'],
+              ] as const
+            ).map(([tabId, label]) => {
+              const active = mobileTab === tabId;
+              return (
+                <button
+                  key={tabId}
+                  type="button"
+                  onClick={() => setActiveTab(tabId)}
+                  className={`h-[40px] rounded-[8px] text-[14.5px] transition-colors ${
+                    active
+                      ? 'bg-white text-[#141414] font-semibold shadow-sm'
+                      : 'text-[#D4D4D4] font-medium active:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto pb-24">
+          {mobileTab === 'incoming' && (
+            <div className="px-6 py-16 flex flex-col items-center justify-center text-center">
+              <div className="w-20 h-20 rounded-2xl bg-[#1E1E1E] border border-[#2F2F2F] flex items-center justify-center mb-5 text-[#EF4444]">
+                <FolderInput size={40} strokeWidth={1.7} />
+              </div>
+              <p className="text-[18px] font-bold text-white">No incoming shared items</p>
+              <p className="text-[14px] text-[#9A9A9A] mt-2 max-w-[270px] leading-relaxed">
+                Your contacts are not sharing any items with you at the moment.
+              </p>
+            </div>
+          )}
+
+          {mobileTab === 'outgoing' && (
+            <div className="px-6 py-16 flex flex-col items-center justify-center text-center">
+              <div className="w-20 h-20 rounded-2xl bg-[#1E1E1E] border border-[#2F2F2F] flex items-center justify-center mb-5 text-[#EF4444]">
+                <FolderOutput size={40} strokeWidth={1.7} />
+              </div>
+              <p className="text-[18px] font-bold text-white">No outgoing shared items</p>
+              <p className="text-[14px] text-[#9A9A9A] mt-2 max-w-[270px] leading-relaxed">
+                Share folders or create public links under the Links tab.
+              </p>
+            </div>
+          )}
+
+          {mobileTab === 'links' && (
+            <div className="px-4">
+              {enriched.length === 0 ? (
+                <div className="mt-2 py-12 px-5 text-center border border-dashed border-[#2B2B2B] rounded-[10px]">
+                  <p className="text-[16px] font-semibold text-white mb-1">No shared links yet</p>
+                  <p className="text-[13px] text-[#8E8E8E] mb-4">
+                    Create a public link for any file or folder in your Kadam Cloud drive.
+                  </p>
+                  {onShareFile && onShareFolder && (
+                    <button
+                      type="button"
+                      onClick={() => setPickerOpen(true)}
+                      className="w-full h-[44px] rounded-[8px] bg-white active:bg-[#E5E5E5] text-[#141414] font-semibold text-[14px]"
+                    >
+                      Create new link
+                    </button>
+                  )}
+                </div>
+              ) : (
+                enriched.map((item) => {
+                  const { share, file, name, isFolder, category, variant } = item;
+                  const metaLine = isFolder
+                    ? formatDateTime(share.createdAt)
+                    : `${formatBytes(file?.sizeBytes || 0)}, ${formatDateTime(share.createdAt)}`;
+                  return (
+                    <div
+                      key={share.id}
+                      className="min-h-[64px] py-2 flex items-center gap-3.5 active:bg-[#1D1D1D] rounded-[8px] -mx-2 px-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setMobileShareTarget(item)}
+                        className="flex-1 min-w-0 flex items-center gap-3.5 text-left"
+                      >
+                        <div className="w-8 h-8 flex items-center justify-center shrink-0">
+                          {isFolder ? (
+                            <FolderGraphic variant={variant} size={28} />
+                          ) : (
+                            <FileTypeIcon category={category} name={name} size={25} />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[15.5px] font-semibold text-white truncate leading-snug">
+                            {name}
+                          </p>
+                          <p className="text-[13px] text-[#9A9A9A] mt-0.5 flex items-center gap-1.5 truncate tabular-nums">
+                            <span>{metaLine}</span>
+                            <Link2 size={13} className="text-[#9A9A9A] shrink-0" />
+                            {!share.isPublic && (
+                              <Lock size={12} className="text-[#9A9A9A] shrink-0" />
+                            )}
+                          </p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMobileShareTarget(item)}
+                        aria-label={`Actions for ${name}`}
+                        className="w-11 h-11 -mr-2 rounded-full flex items-center justify-center text-[#E5E5E5] active:bg-[#2A2A2A] shrink-0"
+                      >
+                        <MoreHorizontal size={20} />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Mobile Sort Bottom Sheet */}
+        <MobileBottomSheet
+          open={mobileViewSortOpen}
+          onClose={() => setMobileViewSortOpen(false)}
+          title="Sort links"
+        >
+          <div className="pb-2">
+            <div className="space-y-0.5 mb-5">
+              <button
+                type="button"
+                onClick={() => setPendingMobileSortAsc(true)}
+                className="w-full min-h-[48px] flex items-center justify-between text-left text-[16px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <span>Name (A–Z)</span>
+                  <ArrowDown size={16} />
+                </span>
+                <MobileRadioCircle selected={pendingMobileSortAsc} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingMobileSortAsc(false)}
+                className="w-full min-h-[48px] flex items-center justify-between text-left text-[16px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <span>Name (Z–A)</span>
+                  <ArrowUp size={16} />
+                </span>
+                <MobileRadioCircle selected={!pendingMobileSortAsc} />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSortAsc(pendingMobileSortAsc);
+                setMobileViewSortOpen(false);
+              }}
+              className="w-full h-[46px] rounded-[8px] bg-white active:bg-[#E5E5E5] text-[#141414] font-semibold text-[15.5px]"
+            >
+              Apply
+            </button>
+          </div>
+        </MobileBottomSheet>
+
+        {/* Mobile Share Link Action Sheet */}
+        <MobileBottomSheet
+          open={mobileShareTarget !== null}
+          onClose={() => setMobileShareTarget(null)}
+          title={mobileShareTarget?.name}
+        >
+          {mobileShareTarget && (
+            <div className="space-y-0.5 pb-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const s = mobileShareTarget.share;
+                  setMobileShareTarget(null);
+                  await copyShareUrl(s);
+                }}
+                className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+              >
+                <Copy size={20} className="text-[#D4D4D4]" />
+                <span>{copiedId === mobileShareTarget.share.id ? 'Copied link' : 'Copy link'}</span>
+              </button>
+              <a
+                href={`${window.location.origin}/?share=${encodeURIComponent(
+                  mobileShareTarget.share.token
+                )}`}
+                onClick={() => setMobileShareTarget(null)}
+                className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+              >
+                <ExternalLink size={20} className="text-[#D4D4D4]" />
+                <span>Open shared link</span>
+              </a>
+              <button
+                type="button"
+                onClick={async () => {
+                  const s = mobileShareTarget.share;
+                  setMobileShareTarget(null);
+                  await onTogglePublic(s);
+                }}
+                className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+              >
+                {mobileShareTarget.share.isPublic ? (
+                  <>
+                    <Lock size={20} className="text-[#D4D4D4]" />
+                    <span>Pause public link</span>
+                  </>
+                ) : (
+                  <>
+                    <Globe size={20} className="text-[#22C55E]" />
+                    <span>Enable public link</span>
+                  </>
+                )}
+              </button>
+              <div className="my-1.5 border-t border-[#2C2C2C]" />
+              <button
+                type="button"
+                onClick={async () => {
+                  const id = mobileShareTarget.share.id;
+                  setMobileShareTarget(null);
+                  await onRevokeShare(id);
+                }}
+                className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-[#F87171] active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+              >
+                <Trash2 size={20} />
+                <span>Revoke link</span>
+              </button>
+            </div>
+          )}
+        </MobileBottomSheet>
+      </div>
+
+      {/* Desktop View (>= md) — Untouched */}
+      <div className="hidden md:flex flex-1 flex-col min-h-0">
       {/* 4 Underline Tabs matching screenshots 215041-215109 */}
       <div className="flex items-center gap-6 border-b border-[#242424] mb-4 overflow-x-auto shrink-0">
         {(
@@ -750,6 +1026,7 @@ export function SharedFilesView({
           </div>
         </div>
       )}
+      </div>
 
       {onShareFolder && onShareFile && (
         <SharePickerModal

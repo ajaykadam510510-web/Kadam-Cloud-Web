@@ -54,8 +54,8 @@ export function PublicShareView({
   }, [token]);
 
   return (
-    <div className="min-h-screen bg-[#141414] text-[#F3F3F3] flex flex-col">
-      <header className="h-[60px] px-6 border-b border-[#262626] flex items-center justify-between">
+    <div className="min-h-[100dvh] bg-[#141414] text-[#F3F3F3] flex flex-col">
+      <header className="h-[60px] px-4 sm:px-6 border-b border-[#262626] flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <span className="w-7 h-7 rounded-full bg-[#D91B23] flex items-center justify-center text-white font-bold text-[15px]">
             K
@@ -71,11 +71,11 @@ export function PublicShareView({
         </button>
       </header>
 
-      <main className="flex-1 flex items-center justify-center p-6">
+      <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
         {loading ? (
           <div className="text-[14px] text-[#A3A3A3]">Loading shared item...</div>
         ) : error || !payload ? (
-          <div className="max-w-md w-full bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-6 text-center">
+          <div className="max-w-md w-full bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-5 sm:p-6 text-center">
             <h1 className="text-[16px] font-bold text-white mb-2">Link unavailable</h1>
             <p className="text-[13.5px] text-[#9A9A9A] mb-5">{error || 'Item not found.'}</p>
             <button
@@ -87,8 +87,8 @@ export function PublicShareView({
             </button>
           </div>
         ) : (
-          <div className="max-w-xl w-full bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-6">
-            <div className="flex items-start justify-between gap-4 mb-5">
+          <div className="max-w-xl w-full bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-4 sm:p-6">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4 mb-5">
               <div className="flex items-center gap-3 min-w-0">
                 {payload.kind === 'folder' ? (
                   <Folder size={28} className="text-[#F5A623] shrink-0" />
@@ -117,7 +117,7 @@ export function PublicShareView({
                 <a
                   href={payload.downloadUrl}
                   download={payload.name}
-                  className="h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center gap-2 shrink-0"
+                  className="h-[40px] sm:h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center justify-center gap-2 shrink-0 w-full sm:w-auto"
                 >
                   <Download size={15} />
                   <span>Download</span>

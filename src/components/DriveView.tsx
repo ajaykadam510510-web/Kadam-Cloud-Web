@@ -28,12 +28,15 @@ import {
   Lock,
   Mic,
   Minus,
+  MoreHorizontal,
   MoreVertical,
   Move,
   Pencil,
+  Plus,
   Presentation,
   Rows3,
   Share2,
+  SlidersHorizontal,
   Table,
   Trash2,
   Upload,
@@ -50,6 +53,7 @@ import {
 import { formatBytes, formatCategoryLabel, formatDateTime } from '../lib/format';
 import { FileTypeIcon, FolderGraphic } from './FileIcon';
 import { FolderDestinationModal } from './Modals';
+import { MobileBottomSheet, MobileRadioCircle } from './MobileBottomSheet';
 import { useResolvedImageUrl } from '../lib/heicPreview';
 import {
   buildFolderMap,
@@ -364,6 +368,17 @@ export function DriveView({
   const [draggingOver, setDraggingOver] = useState(false);
   const [destinationModalMode, setDestinationModalMode] = useState<'move' | 'copy' | null>(null);
   const [tagInput, setTagInput] = useState('');
+  const [mobilePlusOpen, setMobilePlusOpen] = useState(false);
+  const [mobileViewSortOpen, setMobileViewSortOpen] = useState(false);
+  const [mobileSortMode, setMobileSortMode] = useState<'name' | 'size_bytes' | 'type' | 'created_at' | 'updated_at' | 'favorite'>('name');
+  const [pendingMobileView, setPendingMobileView] = useState<ViewMode>(viewMode);
+  const [pendingMobileSort, setPendingMobileSort] = useState<'name' | 'size_bytes' | 'type' | 'created_at' | 'updated_at' | 'favorite'>('name');
+  const [pendingMobileDir, setPendingMobileDir] = useState<SortDirection>(sortDir);
+  const [mobileActionTarget, setMobileActionTarget] = useState<
+    | { kind: 'folder'; folder: CloudFolder & { computedSizeBytes?: number } }
+    | { kind: 'file'; file: CloudFile }
+    | null
+  >(null);
 
   const [listDensity, setListDensity] = useState<ListDensity>(() => {
     try {
@@ -523,6 +538,10 @@ export function DriveView({
 
     const dir = sortDir === 'asc' ? 1 : -1;
     withSize.sort((a, b) => {
+      if (mobileSortMode === 'favorite') {
+        const favDiff = Number(b.isFavorite) - Number(a.isFavorite);
+        if (favDiff !== 0) return favDiff * dir;
+      }
       if (sortField === 'name') return a.name.localeCompare(b.name) * dir;
       if (sortField === 'created_at')
         return (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * dir;
@@ -534,6 +553,10 @@ export function DriveView({
     });
 
     fileList = [...fileList].sort((a, b) => {
+      if (mobileSortMode === 'favorite') {
+        const favDiff = Number(b.isFavorite) - Number(a.isFavorite);
+        if (favDiff !== 0) return favDiff * dir;
+      }
       if (mode === 'recents' && sortField === 'name' && sortDir === 'asc') {
         return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
       }
@@ -561,7 +584,56 @@ export function DriveView({
     addedFilter,
     sortField,
     sortDir,
+    mobileSortMode,
   ]);
+
+  const folderCountsMap = useMemo(() => {
+    const childFolders = new Map<string, string[]>();
+    const directFiles = new Map<string, number>();
+    for (const f of activeFolders) {
+      if (f.parentId) {
+        const list = childFolders.get(f.parentId) || [];
+        list.push(f.id);
+        childFolders.set(f.parentId, list);
+      }
+    }
+    for (const file of activeFiles) {
+      if (file.folderId) {
+        directFiles.set(file.folderId, (directFiles.get(file.folderId) || 0) + 1);
+      }
+    }
+    const cache = new Map<string, { folders: number; files: number }>();
+    const countRecursive = (id: string): { folders: number; files: number } => {
+      const hit = cache.get(id);
+      if (hit) return hit;
+      const subs = childFolders.get(id) || [];
+      let foldersTotal = subs.length;
+      let filesTotal = directFiles.get(id) || 0;
+      for (const subId of subs) {
+        const subCounts = countRecursive(subId);
+        foldersTotal += subCounts.folders;
+        filesTotal += subCounts.files;
+      }
+      const res = { folders: foldersTotal, files: filesTotal };
+      cache.set(id, res);
+      return res;
+    };
+    for (const f of activeFolders) countRecursive(f.id);
+    return cache;
+  }, [activeFolders, activeFiles]);
+
+  const formatFolderCountText = (folderId: string) => {
+    const counts = folderCountsMap.get(folderId) || { folders: 0, files: 0 };
+    if (counts.folders === 0 && counts.files === 0) return 'Empty folder';
+    const parts: string[] = [];
+    if (counts.folders > 0) {
+      parts.push(`${counts.folders} ${counts.folders === 1 ? 'folder' : 'folders'}`);
+    }
+    if (counts.files > 0) {
+      parts.push(`${counts.files} ${counts.files === 1 ? 'file' : 'files'}`);
+    }
+    return parts.join(', ');
+  };
 
   const recentLocationOptions = useMemo(
     () =>
@@ -926,6 +998,621 @@ export function DriveView({
         }}
       />
 
+      {/* Mobile Native View (< md) matching reference screenshots */}
+      <div className="md:hidden -mx-4 flex-1 flex flex-col min-h-0">
+        {/* Top Sliders Row + Page Heading */}
+        <div className="px-4 pt-0.5 pb-2 shrink-0">
+          <div className="flex items-center justify-between gap-2 min-h-[36px]">
+            {breadcrumbs.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const parentId =
+                    breadcrumbs.length >= 2 ? breadcrumbs[breadcrumbs.length - 2].id : null;
+                  onOpenFolder(parentId);
+                }}
+                aria-label="Go back"
+                className="min-h-[40px] -ml-1.5 px-1.5 inline-flex items-center gap-2 text-[#D4D4D4] active:text-white"
+              >
+                <ChevronRight size={18} className="rotate-180" />
+                <span className="text-[13px] font-medium">
+                  {breadcrumbs.length >= 2 ? breadcrumbs[breadcrumbs.length - 2].name : title}
+                </span>
+              </button>
+            ) : (
+              <span />
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setPendingMobileView(viewMode);
+                setPendingMobileSort(mobileSortMode);
+                setPendingMobileDir(sortDir);
+                setMobileViewSortOpen(true);
+              }}
+              aria-label="View and sort options"
+              className="w-11 h-11 -mr-2 rounded-full flex items-center justify-center text-white active:bg-[#242424] transition-colors"
+            >
+              <SlidersHorizontal size={20} strokeWidth={1.9} />
+            </button>
+          </div>
+
+          <h1 className="text-[22px] font-bold text-white tracking-tight leading-tight truncate">
+            {breadcrumbs.length > 0 ? breadcrumbs[breadcrumbs.length - 1].name : title}
+          </h1>
+        </div>
+
+        {/* Scrollable Mobile Content */}
+        <div className="flex-1 overflow-y-auto pb-24">
+          {loading ? (
+            <div className="px-4 divide-y divide-[#1E1E1E]">
+              {[0, 1, 2, 3, 4, 5].map((i) => (
+                <div key={i} className="h-[64px] flex items-center gap-3.5 animate-pulse">
+                  <div className="w-8 h-8 bg-[#262626] rounded-[6px]" />
+                  <div className="flex-1 space-y-2">
+                    <div className="h-4 bg-[#262626] rounded w-40" />
+                    <div className="h-3 bg-[#202020] rounded w-24" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : mode === 'recents' && !showRecentActivity ? (
+            <div className="py-14 px-6 flex flex-col items-center justify-center text-center">
+              <div className="w-20 h-20 rounded-2xl bg-[#1E1E1E] border border-[#323232] flex items-center justify-center mb-4 text-[#E5E5E5]">
+                <Lock size={38} strokeWidth={1.6} />
+              </div>
+              <p className="text-[18px] font-bold text-white mb-1.5">Recent activity hidden</p>
+              <p className="text-[13.5px] text-[#8E8E8E] mb-6 max-w-xs">
+                All your recent file and folder activity will appear here when enabled in Settings.
+              </p>
+              {onEnableRecentActivity && (
+                <button
+                  type="button"
+                  disabled={enablingRecents}
+                  onClick={async () => {
+                    setEnablingRecents(true);
+                    try {
+                      await onEnableRecentActivity();
+                    } finally {
+                      setEnablingRecents(false);
+                    }
+                  }}
+                  className="h-[44px] px-5 rounded-[8px] bg-white active:bg-[#E5E5E5] disabled:opacity-50 text-[#141414] font-semibold text-[14px]"
+                >
+                  {enablingRecents ? 'Enabling...' : 'Enable recent activity'}
+                </button>
+              )}
+            </div>
+          ) : visibleFolders.length === 0 && visibleFiles.length === 0 ? (
+            mode === 'favourites' && !searchQuery && !hasFilters ? (
+              <div className="py-16 px-6 flex flex-col items-center justify-center text-center">
+                <div className="w-24 h-24 rounded-full bg-[#1C1C1C] flex items-center justify-center mb-5">
+                  <HeartCrack size={48} className="text-[#F26D7D]" strokeWidth={1.75} />
+                </div>
+                <p className="text-[18px] font-bold text-white">No favourites</p>
+                <p className="text-[13px] text-[#8E8E8E] mt-1.5">
+                  Favourite files and folders in Cloud drive to find them quickly here.
+                </p>
+              </div>
+            ) : (
+              <div className="mx-4 mt-2 py-12 px-5 text-center border border-dashed border-[#2B2B2B] rounded-[10px]">
+                <p className="text-[16px] font-semibold text-white mb-1">
+                  {searchQuery || hasFilters || locationFilter !== 'all'
+                    ? 'No matching items found'
+                    : mode === 'recents'
+                      ? 'No recent files yet'
+                      : 'This folder is empty'}
+                </p>
+                <p className="text-[13px] text-[#8E8E8E] mb-5">
+                  {searchQuery || hasFilters || locationFilter !== 'all'
+                    ? 'Try clearing your search or filter criteria.'
+                    : mode === 'drive'
+                      ? 'Tap + below to upload files or create a new folder.'
+                      : 'Files you add or star in Cloud drive will appear here.'}
+                </p>
+                {mode === 'drive' && !searchQuery && !hasFilters && (
+                  <div className="flex flex-col gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="w-full h-[44px] rounded-[8px] bg-white active:bg-[#E5E5E5] text-[#141414] font-semibold text-[14px] inline-flex items-center justify-center gap-2"
+                    >
+                      <Upload size={16} />
+                      <span>Upload files</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onOpenNewFolder}
+                      className="w-full h-[44px] rounded-[8px] bg-[#262626] active:bg-[#323232] text-white font-semibold text-[14px] inline-flex items-center justify-center gap-2"
+                    >
+                      <FolderPlus size={16} />
+                      <span>New folder</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )
+          ) : viewMode === 'grid' ? (
+            <div className="grid grid-cols-2 gap-3 px-4 pt-1">
+              {visibleFolders.map((folder) => (
+                <div
+                  key={folder.id}
+                  onClick={() => onOpenFolder(folder.id)}
+                  className="rounded-[8px] bg-[#1B1B1B] border border-[#282828] overflow-hidden active:bg-[#222222]"
+                >
+                  <div className="relative aspect-[4/3] bg-[#181818] flex items-center justify-center">
+                    <FolderGraphic variant={folder.iconVariant} size={46} />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMobileActionTarget({ kind: 'folder', folder });
+                      }}
+                      aria-label={`More actions for ${folder.name}`}
+                      className="absolute top-1 right-1 w-9 h-9 rounded-full bg-black/40 text-white flex items-center justify-center"
+                    >
+                      <MoreHorizontal size={18} />
+                    </button>
+                  </div>
+                  <div className="px-2.5 py-2">
+                    <p className="text-[13.5px] font-medium text-white truncate">{folder.name}</p>
+                    <p className="text-[11.5px] text-[#8E8E8E] truncate mt-0.5 tabular-nums">
+                      {formatFolderCountText(folder.id)}
+                    </p>
+                  </div>
+                </div>
+              ))}
+
+              {visibleFiles.map((file) => (
+                <div
+                  key={file.id}
+                  onClick={() => onPreviewFile(file, visibleFiles)}
+                  className="rounded-[8px] bg-[#1B1B1B] border border-[#282828] overflow-hidden active:bg-[#222222]"
+                >
+                  <div className="relative aspect-[4/3] bg-[#181818] overflow-hidden">
+                    <ThumbnailPreview file={file} />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMobileActionTarget({ kind: 'file', file });
+                      }}
+                      aria-label={`More actions for ${file.name}`}
+                      className="absolute top-1 right-1 w-9 h-9 rounded-full bg-black/55 text-white flex items-center justify-center"
+                    >
+                      <MoreHorizontal size={18} />
+                    </button>
+                  </div>
+                  <div className="px-2.5 py-2">
+                    <p className="text-[13.5px] font-medium text-white truncate">{file.name}</p>
+                    <p className="text-[11.5px] text-[#8E8E8E] truncate mt-0.5 tabular-nums">
+                      {formatBytes(file.sizeBytes)}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="px-4">
+              {visibleFolders.map((folder) => (
+                <div
+                  key={folder.id}
+                  className="min-h-[64px] py-2 flex items-center gap-3.5 active:bg-[#1D1D1D] rounded-[8px] -mx-2 px-2 transition-colors"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenFolder(folder.id)}
+                    className="flex-1 min-w-0 flex items-center gap-3.5 text-left"
+                  >
+                    <div className="w-8 h-8 flex items-center justify-center shrink-0">
+                      <FolderGraphic variant={folder.iconVariant} size={28} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[15.5px] font-semibold text-white truncate leading-snug">
+                        {folder.name}
+                      </p>
+                      <p className="text-[13px] text-[#9A9A9A] mt-0.5 flex items-center gap-1.5 truncate tabular-nums">
+                        <span>{formatFolderCountText(folder.id)}</span>
+                        {folder.isFavorite && (
+                          <Heart size={13} className="fill-[#9A9A9A] text-[#9A9A9A] shrink-0" />
+                        )}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMobileActionTarget({ kind: 'folder', folder })}
+                    aria-label={`Actions for ${folder.name}`}
+                    className="w-11 h-11 -mr-2 rounded-full flex items-center justify-center text-[#E5E5E5] active:bg-[#2A2A2A] shrink-0"
+                  >
+                    <MoreHorizontal size={20} />
+                  </button>
+                </div>
+              ))}
+
+              {visibleFiles.map((file) => (
+                <div
+                  key={file.id}
+                  className="min-h-[64px] py-2 flex items-center gap-3.5 active:bg-[#1D1D1D] rounded-[8px] -mx-2 px-2 transition-colors"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onPreviewFile(file, visibleFiles)}
+                    className="flex-1 min-w-0 flex items-center gap-3.5 text-left"
+                  >
+                    <div className="w-8 h-8 rounded-[5px] overflow-hidden flex items-center justify-center shrink-0 bg-[#1B1B1B]">
+                      {file.category === 'image' ? (
+                        <ThumbnailPreview file={file} small />
+                      ) : (
+                        <FileTypeIcon category={file.category} name={file.name} size={24} />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[15.5px] font-semibold text-white truncate leading-snug">
+                        {file.name}
+                      </p>
+                      <p className="text-[13px] text-[#9A9A9A] mt-0.5 flex items-center gap-1.5 truncate tabular-nums">
+                        <span>
+                          {formatBytes(file.sizeBytes)}, {formatDateTime(file.createdAt)}
+                        </span>
+                        {file.isFavorite && (
+                          <Heart size={13} className="fill-[#9A9A9A] text-[#9A9A9A] shrink-0" />
+                        )}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMobileActionTarget({ kind: 'file', file })}
+                    aria-label={`Actions for ${file.name}`}
+                    className="w-11 h-11 -mr-2 rounded-full flex items-center justify-center text-[#E5E5E5] active:bg-[#2A2A2A] shrink-0"
+                  >
+                    <MoreHorizontal size={20} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Floating + FAB in Cloud Drive matching reference */}
+        {mode === 'drive' && (
+          <button
+            type="button"
+            onClick={() => setMobilePlusOpen(true)}
+            aria-label="Add file or folder"
+            className="fixed right-4 bottom-[72px] z-20 w-12 h-12 rounded-[12px] bg-white active:bg-[#E5E5E5] text-[#141414] shadow-2xl flex items-center justify-center transition-transform active:scale-95"
+          >
+            <Plus size={24} strokeWidth={2.2} />
+          </button>
+        )}
+
+        {/* Mobile + Action Sheet */}
+        <MobileBottomSheet open={mobilePlusOpen} onClose={() => setMobilePlusOpen(false)}>
+          <div className="space-y-1 pb-2">
+            <button
+              type="button"
+              onClick={() => {
+                setMobilePlusOpen(false);
+                fileInputRef.current?.click();
+              }}
+              className="w-full min-h-[54px] flex items-center gap-4 text-left text-[16px] text-white active:bg-[#292929] rounded-[10px] px-2 -mx-2"
+            >
+              <Upload size={21} strokeWidth={1.8} className="text-[#E5E5E5]" />
+              <span>Upload file</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobilePlusOpen(false);
+                onOpenNewFolder();
+              }}
+              className="w-full min-h-[54px] flex items-center gap-4 text-left text-[16px] text-white active:bg-[#292929] rounded-[10px] px-2 -mx-2"
+            >
+              <FolderPlus size={21} strokeWidth={1.8} className="text-[#E5E5E5]" />
+              <span>New folder</span>
+            </button>
+          </div>
+        </MobileBottomSheet>
+
+        {/* Mobile View & Sort Bottom Sheet matching reference 632bcfdf */}
+        <MobileBottomSheet
+          open={mobileViewSortOpen}
+          onClose={() => setMobileViewSortOpen(false)}
+        >
+          <div className="pb-2">
+            <p className="text-[16px] font-bold text-white mb-2">View</p>
+            <div className="space-y-0.5 mb-5">
+              {(
+                [
+                  ['list', 'List'],
+                  ['grid', 'Thumbnails'],
+                ] as const
+              ).map(([modeId, label]) => (
+                <button
+                  key={modeId}
+                  type="button"
+                  onClick={() => setPendingMobileView(modeId)}
+                  className="w-full min-h-[48px] flex items-center justify-between text-left text-[16px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <span>{label}</span>
+                  <MobileRadioCircle selected={pendingMobileView === modeId} />
+                </button>
+              ))}
+            </div>
+
+            <p className="text-[16px] font-bold text-white mb-2">Sort by</p>
+            <div className="space-y-0.5 mb-5">
+              {(
+                [
+                  ['name', 'Name'],
+                  ['size_bytes', 'Size'],
+                  ['type', 'Type'],
+                  ['created_at', 'Date added'],
+                  ['updated_at', 'Last modified'],
+                  ['favorite', 'Favourite'],
+                ] as const
+              ).map(([fieldId, label]) => {
+                const selected = pendingMobileSort === fieldId;
+                return (
+                  <button
+                    key={fieldId}
+                    type="button"
+                    onClick={() => {
+                      if (selected) {
+                        setPendingMobileDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+                      } else {
+                        setPendingMobileSort(fieldId);
+                        setPendingMobileDir(fieldId === 'name' ? 'asc' : 'desc');
+                      }
+                    }}
+                    className="w-full min-h-[48px] flex items-center justify-between text-left text-[16px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <span>{label}</span>
+                      {selected &&
+                        (pendingMobileDir === 'asc' ? (
+                          <ArrowDown size={17} className="text-[#E5E5E5]" />
+                        ) : (
+                          <ArrowUp size={17} className="text-[#E5E5E5]" />
+                        ))}
+                    </span>
+                    <MobileRadioCircle selected={selected} />
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                onChangeViewMode(pendingMobileView);
+                setMobileSortMode(pendingMobileSort);
+                if (pendingMobileSort !== 'favorite') {
+                  setSortField(pendingMobileSort);
+                }
+                setSortDir(pendingMobileDir);
+                setMobileViewSortOpen(false);
+              }}
+              className="w-full h-[46px] rounded-[8px] bg-white active:bg-[#E5E5E5] text-[#141414] font-semibold text-[15.5px]"
+            >
+              Apply
+            </button>
+          </div>
+        </MobileBottomSheet>
+
+        {/* Mobile Item Actions Bottom Sheet */}
+        <MobileBottomSheet
+          open={mobileActionTarget !== null}
+          onClose={() => setMobileActionTarget(null)}
+          title={
+            mobileActionTarget?.kind === 'folder'
+              ? mobileActionTarget.folder.name
+              : mobileActionTarget?.file.name
+          }
+        >
+          {mobileActionTarget?.kind === 'folder' && (() => {
+            const folder = mobileActionTarget.folder;
+            return (
+              <div className="space-y-0.5 pb-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileActionTarget(null);
+                    onOpenFolder(folder.id);
+                  }}
+                  className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <Folder size={20} className="text-[#D4D4D4]" />
+                  <span>Open folder</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileActionTarget(null);
+                    onShareFolder(folder);
+                  }}
+                  className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <Share2 size={20} className="text-[#D4D4D4]" />
+                  <span>Share link</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileActionTarget(null);
+                    onToggleFolderFavorite(folder);
+                  }}
+                  className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <Heart
+                    size={20}
+                    className={folder.isFavorite ? 'fill-white text-white' : 'text-[#D4D4D4]'}
+                  />
+                  <span>{folder.isFavorite ? 'Remove from favourites' : 'Add to favourites'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileActionTarget(null);
+                    onRenameFolder(folder);
+                  }}
+                  className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <Pencil size={20} className="text-[#D4D4D4]" />
+                  <span>Rename</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileActionTarget(null);
+                    setSelectedIds(new Set([`folder:${folder.id}`]));
+                    setDestinationModalMode('move');
+                  }}
+                  className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <Move size={20} className="text-[#D4D4D4]" />
+                  <span>Move</span>
+                </button>
+                <div className="my-1.5 border-t border-[#2C2C2C]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileActionTarget(null);
+                    onTrashFolder(folder);
+                  }}
+                  className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-[#F87171] active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <Trash2 size={20} />
+                  <span>Move to Rubbish bin</span>
+                </button>
+              </div>
+            );
+          })()}
+
+          {mobileActionTarget?.kind === 'file' && (() => {
+            const file = mobileActionTarget.file;
+            return (
+              <div className="space-y-0.5 pb-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileActionTarget(null);
+                    onPreviewFile(file, visibleFiles);
+                  }}
+                  className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <File size={20} className="text-[#D4D4D4]" />
+                  <span>Preview</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileActionTarget(null);
+                    onDownloadFile(file);
+                  }}
+                  className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <Download size={20} className="text-[#D4D4D4]" />
+                  <span>Download</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileActionTarget(null);
+                    onShareFile(file);
+                  }}
+                  className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <Share2 size={20} className="text-[#D4D4D4]" />
+                  <span>Share link</span>
+                </button>
+                {file.category === 'image' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileActionTarget(null);
+                      onAddToAlbum(file);
+                    }}
+                    className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                  >
+                    <ImagePlus size={20} className="text-[#D4D4D4]" />
+                    <span>Add to album</span>
+                  </button>
+                )}
+                {(file.category === 'video' || file.category === 'audio') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileActionTarget(null);
+                      onAddToPlaylist(file);
+                    }}
+                    className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                  >
+                    <ListPlus size={20} className="text-[#D4D4D4]" />
+                    <span>Add to playlist</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileActionTarget(null);
+                    onToggleFileFavorite(file);
+                  }}
+                  className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <Heart
+                    size={20}
+                    className={file.isFavorite ? 'fill-white text-white' : 'text-[#D4D4D4]'}
+                  />
+                  <span>{file.isFavorite ? 'Remove from favourites' : 'Add to favourites'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileActionTarget(null);
+                    onRenameFile(file);
+                  }}
+                  className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <Pencil size={20} className="text-[#D4D4D4]" />
+                  <span>Rename</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileActionTarget(null);
+                    setSelectedIds(new Set([`file:${file.id}`]));
+                    setDestinationModalMode('move');
+                  }}
+                  className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <Move size={20} className="text-[#D4D4D4]" />
+                  <span>Move</span>
+                </button>
+                <div className="my-1.5 border-t border-[#2C2C2C]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileActionTarget(null);
+                    onTrashFile(file);
+                  }}
+                  className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-[#F87171] active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <Trash2 size={20} />
+                  <span>Move to Rubbish bin</span>
+                </button>
+              </div>
+            );
+          })()}
+        </MobileBottomSheet>
+      </div>
+
+      {/* Desktop View (>= md) — Untouched */}
+      <div className="hidden md:flex flex-1 flex-col min-h-0">
       {/* Primary Action Buttons matching exact screenshot */}
       {!toolbarCollapsed && mode === 'drive' && (
         <div className="flex items-center gap-3 mb-5 flex-wrap">
@@ -2727,6 +3414,7 @@ export function DriveView({
             )}
           </aside>
         )}
+      </div>
       </div>
 
       <FolderDestinationModal

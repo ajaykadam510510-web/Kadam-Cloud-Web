@@ -10,7 +10,9 @@ import {
   LayoutGrid,
   List,
   Minus,
+  MoreHorizontal,
   RotateCcw,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,6 +25,7 @@ import {
   isFileTrashed,
 } from '../lib/trashUtils';
 import { FileTypeIcon, FolderGraphic } from './FileIcon';
+import { MobileBottomSheet, MobileRadioCircle } from './MobileBottomSheet';
 import { useResolvedImageUrl } from '../lib/heicPreview';
 
 type BinTypeFilter = 'all' | 'folder' | 'image' | 'video' | 'audio' | 'document' | 'pdf' | 'other';
@@ -126,6 +129,12 @@ export function RecycleBinView({
   const [sortAsc, setSortAsc] = useState(true);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [mobileViewSortOpen, setMobileViewSortOpen] = useState(false);
+  const [pendingMobileView, setPendingMobileView] = useState<'grid' | 'list'>('grid');
+  const [pendingMobileSortAsc, setPendingMobileSortAsc] = useState(true);
+  const [mobileBinTarget, setMobileBinTarget] = useState<
+    { kind: 'folder'; folder: CloudFolder } | { kind: 'file'; file: CloudFile } | null
+  >(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -251,6 +260,310 @@ export function RecycleBinView({
 
   return (
     <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-6">
+      {/* Mobile Native Rubbish Bin (< md) matching screenshot af34324f */}
+      <div className="md:hidden -mx-4 flex-1 flex flex-col min-h-0">
+        <div className="px-4 pt-0.5 pb-3 shrink-0">
+          <div className="flex items-center justify-end gap-1 min-h-[36px]">
+            {totalRawItems > 0 && (
+              <button
+                type="button"
+                onClick={() => setConfirmEmpty(true)}
+                aria-label="Empty Rubbish bin"
+                className="w-11 h-11 rounded-full flex items-center justify-center text-white active:bg-[#242424]"
+              >
+                <Trash2 size={20} strokeWidth={1.9} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setPendingMobileView(viewMode);
+                setPendingMobileSortAsc(sortAsc);
+                setMobileViewSortOpen(true);
+              }}
+              aria-label="View and sort rubbish bin"
+              className="w-11 h-11 -mr-2 rounded-full flex items-center justify-center text-white active:bg-[#242424]"
+            >
+              <SlidersHorizontal size={20} strokeWidth={1.9} />
+            </button>
+          </div>
+
+          <h1 className="text-[22px] font-bold text-white tracking-tight">Rubbish bin</h1>
+          <p className="text-[12px] text-[#8E8E8E] mt-1">
+            Items older than {binRetentionDays} days are removed automatically
+            {onOpenRetentionSettings && (
+              <>
+                {' · '}
+                <button
+                  type="button"
+                  onClick={onOpenRetentionSettings}
+                  className="text-[#7DD3FC] font-medium"
+                >
+                  Change
+                </button>
+              </>
+            )}
+          </p>
+        </div>
+
+        <div className="flex-1 overflow-y-auto pb-24">
+          {totalItems === 0 ? (
+            <div className="mx-4 mt-2 py-14 px-5 text-center border border-dashed border-[#2B2B2B] rounded-[10px]">
+              <p className="text-[16px] font-semibold text-white mb-1">
+                {totalRawItems > 0 ? 'No matching items in Rubbish bin' : 'Rubbish bin is empty'}
+              </p>
+              <p className="text-[13px] text-[#8E8E8E]">
+                Deleted files and folders are held here so you can restore or delete them permanently.
+              </p>
+            </div>
+          ) : viewMode === 'grid' ? (
+            <div className="grid grid-cols-2 gap-3 px-4">
+              {trashedFolders.map((folder) => {
+                const displayName = getDisplayFolderName(folder);
+                return (
+                  <div
+                    key={folder.id}
+                    onClick={() => setMobileBinTarget({ kind: 'folder', folder })}
+                    className="cursor-pointer"
+                  >
+                    <div className="relative aspect-square rounded-[8px] bg-[#1C1C1C] border border-[#282828] overflow-hidden flex items-center justify-center">
+                      <FolderGraphic variant={folder.iconVariant} size={48} />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMobileBinTarget({ kind: 'folder', folder });
+                        }}
+                        aria-label={`Actions for ${displayName}`}
+                        className="absolute top-1.5 right-1.5 w-9 h-9 rounded-full bg-black/50 text-white flex items-center justify-center"
+                      >
+                        <MoreHorizontal size={18} />
+                      </button>
+                    </div>
+                    <p className="mt-1.5 text-[13.5px] font-medium text-white truncate">
+                      {displayName}
+                    </p>
+                  </div>
+                );
+              })}
+
+              {trashedFiles.map((file) => {
+                const displayName = getDisplayFileName(file);
+                return (
+                  <div
+                    key={file.id}
+                    onClick={() => setMobileBinTarget({ kind: 'file', file })}
+                    className="cursor-pointer"
+                  >
+                    <div className="relative aspect-square rounded-[8px] bg-[#1C1C1C] border border-[#282828] overflow-hidden">
+                      <BinThumbnail file={file} />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMobileBinTarget({ kind: 'file', file });
+                        }}
+                        aria-label={`Actions for ${displayName}`}
+                        className="absolute top-1.5 right-1.5 w-9 h-9 rounded-full bg-black/55 text-white flex items-center justify-center"
+                      >
+                        <MoreHorizontal size={18} />
+                      </button>
+                    </div>
+                    <p className="mt-1.5 text-[13.5px] font-medium text-white truncate">
+                      {displayName}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="px-4">
+              {trashedFolders.map((folder) => {
+                const displayName = getDisplayFolderName(folder);
+                return (
+                  <div
+                    key={folder.id}
+                    className="min-h-[60px] py-2 flex items-center gap-3.5 active:bg-[#1D1D1D] rounded-[8px] -mx-2 px-2"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setMobileBinTarget({ kind: 'folder', folder })}
+                      className="flex-1 min-w-0 flex items-center gap-3.5 text-left"
+                    >
+                      <FolderGraphic variant={folder.iconVariant} size={28} />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[15px] font-semibold text-white truncate">
+                          {displayName}
+                        </p>
+                        <p className="text-[12.5px] text-[#8E8E8E] truncate mt-0.5">
+                          Folder{folder.deletedAt ? ` · ${formatDateTime(folder.deletedAt)}` : ''}
+                        </p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMobileBinTarget({ kind: 'folder', folder })}
+                      aria-label={`Actions for ${displayName}`}
+                      className="w-11 h-11 -mr-2 rounded-full flex items-center justify-center text-[#E5E5E5]"
+                    >
+                      <MoreHorizontal size={20} />
+                    </button>
+                  </div>
+                );
+              })}
+
+              {trashedFiles.map((file) => {
+                const displayName = getDisplayFileName(file);
+                return (
+                  <div
+                    key={file.id}
+                    className="min-h-[60px] py-2 flex items-center gap-3.5 active:bg-[#1D1D1D] rounded-[8px] -mx-2 px-2"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setMobileBinTarget({ kind: 'file', file })}
+                      className="flex-1 min-w-0 flex items-center gap-3.5 text-left"
+                    >
+                      <FileTypeIcon category={file.category} name={displayName} size={25} />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[15px] font-semibold text-white truncate">
+                          {displayName}
+                        </p>
+                        <p className="text-[12.5px] text-[#8E8E8E] truncate mt-0.5 tabular-nums">
+                          {formatBytes(file.sizeBytes)}
+                          {file.deletedAt ? ` · ${formatDateTime(file.deletedAt)}` : ''}
+                        </p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMobileBinTarget({ kind: 'file', file })}
+                      aria-label={`Actions for ${displayName}`}
+                      className="w-11 h-11 -mr-2 rounded-full flex items-center justify-center text-[#E5E5E5]"
+                    >
+                      <MoreHorizontal size={20} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Mobile View & Sort Sheet */}
+        <MobileBottomSheet
+          open={mobileViewSortOpen}
+          onClose={() => setMobileViewSortOpen(false)}
+        >
+          <div className="pb-2">
+            <p className="text-[16px] font-bold text-white mb-2">View</p>
+            <div className="space-y-0.5 mb-5">
+              {(
+                [
+                  ['list', 'List'],
+                  ['grid', 'Thumbnails'],
+                ] as const
+              ).map(([modeId, label]) => (
+                <button
+                  key={modeId}
+                  type="button"
+                  onClick={() => setPendingMobileView(modeId)}
+                  className="w-full min-h-[48px] flex items-center justify-between text-left text-[16px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+                >
+                  <span>{label}</span>
+                  <MobileRadioCircle selected={pendingMobileView === modeId} />
+                </button>
+              ))}
+            </div>
+
+            <p className="text-[16px] font-bold text-white mb-2">Sort by</p>
+            <div className="space-y-0.5 mb-5">
+              <button
+                type="button"
+                onClick={() => setPendingMobileSortAsc(true)}
+                className="w-full min-h-[48px] flex items-center justify-between text-left text-[16px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <span>Name (A–Z)</span>
+                  <ArrowDown size={16} />
+                </span>
+                <MobileRadioCircle selected={pendingMobileSortAsc} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingMobileSortAsc(false)}
+                className="w-full min-h-[48px] flex items-center justify-between text-left text-[16px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <span>Name (Z–A)</span>
+                  <ArrowUp size={16} />
+                </span>
+                <MobileRadioCircle selected={!pendingMobileSortAsc} />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode(pendingMobileView);
+                setSortAsc(pendingMobileSortAsc);
+                setMobileViewSortOpen(false);
+              }}
+              className="w-full h-[46px] rounded-[8px] bg-white active:bg-[#E5E5E5] text-[#141414] font-semibold text-[15.5px]"
+            >
+              Apply
+            </button>
+          </div>
+        </MobileBottomSheet>
+
+        {/* Mobile Bin Item Action Sheet */}
+        <MobileBottomSheet
+          open={mobileBinTarget !== null}
+          onClose={() => setMobileBinTarget(null)}
+          title={
+            mobileBinTarget?.kind === 'folder'
+              ? getDisplayFolderName(mobileBinTarget.folder)
+              : mobileBinTarget
+                ? getDisplayFileName(mobileBinTarget.file)
+                : undefined
+          }
+        >
+          {mobileBinTarget && (
+            <div className="space-y-0.5 pb-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = mobileBinTarget;
+                  setMobileBinTarget(null);
+                  if (target.kind === 'folder') void onRestoreFolder(target.folder);
+                  else void onRestoreFile(target.file);
+                }}
+                className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+              >
+                <RotateCcw size={20} className="text-[#D4D4D4]" />
+                <span>Restore</span>
+              </button>
+              <div className="my-1.5 border-t border-[#2C2C2C]" />
+              <button
+                type="button"
+                onClick={() => {
+                  const target = mobileBinTarget;
+                  setMobileBinTarget(null);
+                  if (target.kind === 'folder') void onDeleteFolderPermanently(target.folder);
+                  else void onDeleteFilePermanently(target.file);
+                }}
+                className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-[#F87171] active:bg-[#292929] rounded-[8px] px-2 -mx-2"
+              >
+                <Trash2 size={20} />
+                <span>Delete permanently</span>
+              </button>
+            </div>
+          )}
+        </MobileBottomSheet>
+      </div>
+
+      {/* Desktop View (>= md) — Untouched */}
+      <div className="hidden md:flex flex-1 flex-col min-h-0">
       {/* Expanded Top Empty Rubbish Bin CTA */}
       {!toolbarCollapsed && totalRawItems > 0 && (
         <div className="mb-4">
@@ -958,6 +1271,7 @@ export function RecycleBinView({
             )}
           </aside>
         )}
+      </div>
       </div>
 
       {confirmEmpty && (

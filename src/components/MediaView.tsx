@@ -14,6 +14,7 @@ import {
   Info,
   Link2,
   Minus,
+  MoreHorizontal,
   MoreVertical,
   Play,
   Plus,
@@ -22,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { CloudFile, CloudFolder, ViewMode } from '../types/cloud';
+import { MobileBottomSheet } from './MobileBottomSheet';
 import { formatBytes, formatCategoryLabel, formatDateTime } from '../lib/format';
 import { cloudClient } from '../lib/cloudClient';
 import {
@@ -243,6 +245,7 @@ export function MediaView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [infoOpen, setInfoOpen] = useState(false);
   const [hoveredScrubberKey, setHoveredScrubberKey] = useState<string | null>(null);
+  const [mobileActionFile, setMobileActionFile] = useState<CloudFile | null>(null);
 
   useEffect(() => {
     if (rememberPrefs) {
@@ -497,7 +500,7 @@ export function MediaView({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-3 pb-6 relative">
+    <div className="flex-1 flex flex-col min-h-0 px-3 sm:px-4 md:px-6 pt-3 pb-0 md:pb-6 relative">
       <input
         ref={fileInputRef}
         type="file"
@@ -598,7 +601,7 @@ export function MediaView({
               </button>
 
               {openMenu === 'more' && (
-                <div className="absolute left-0 mt-1.5 w-52 bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-1.5 z-40 text-[13px]">
+                <div className="absolute left-0 mt-1.5 w-52 max-w-[calc(100vw-2rem)] bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-1.5 z-40 text-[13px]">
                   <button
                     type="button"
                     onClick={async () => {
@@ -687,7 +690,7 @@ export function MediaView({
               </button>
 
               {openMenu === 'location' && (
-                <div className="absolute left-0 mt-1.5 w-60 bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-2 z-40">
+                <div className="absolute left-0 mt-1.5 w-60 max-w-[calc(100vw-2rem)] bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-2 z-40">
                   <p className="px-4 py-1.5 text-[12px] font-semibold text-white">Location</p>
                   <button
                     type="button"
@@ -768,7 +771,7 @@ export function MediaView({
               </button>
 
               {openMenu === 'type' && (
-                <div className="absolute left-0 mt-1.5 w-48 bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-2 z-40">
+                <div className="absolute left-0 mt-1.5 w-48 max-w-[calc(100vw-2rem)] bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-2 z-40">
                   <p className="px-4 py-1.5 text-[12px] font-semibold text-white">Type</p>
                   <button
                     type="button"
@@ -867,7 +870,7 @@ export function MediaView({
           </button>
 
           {openMenu === 'sort' && (
-            <div className="absolute left-0 top-full mt-1.5 w-44 bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-1.5 z-40 text-[12.5px]">
+            <div className="absolute left-0 top-full mt-1.5 w-44 max-w-[calc(100vw-2rem)] bg-[#1E1E1E] border border-[#323232] rounded-[8px] shadow-2xl py-1.5 z-40 text-[12.5px]">
               {(
                 [
                   ['date_taken', 'Date taken'],
@@ -923,7 +926,7 @@ export function MediaView({
 
       {/* Main Timeline Body + Info Drawer + Right Scrubber */}
       <div className="flex-1 flex min-h-0 relative">
-        <div className="flex-1 overflow-y-auto pr-4 space-y-6">
+        <div className="flex-1 overflow-y-auto pr-0 sm:pr-4 pb-24 md:pb-4 space-y-6">
           {items.length === 0 ? (
             <div className="py-16 px-4 text-center border border-dashed border-[#2B2B2B] rounded-[6px]">
               <p className="text-[15px] font-semibold text-white mb-1">
@@ -1038,6 +1041,18 @@ export function MediaView({
                               size={13}
                               className={file.isFavorite ? 'fill-white text-white' : ''}
                             />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setMobileActionFile(file);
+                            }}
+                            aria-label={`More options for ${displayName}`}
+                            className="md:hidden absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full bg-black/65 text-white flex items-center justify-center"
+                          >
+                            <MoreHorizontal size={16} />
                           </button>
                         </div>
                       );
@@ -1209,6 +1224,196 @@ export function MediaView({
             })}
           </div>
         )}
+      </div>
+
+      {/* Mobile Selection Info Bottom Sheet */}
+      <div className="md:hidden">
+        <MobileBottomSheet
+          open={infoOpen && selectedFiles.length > 0}
+          onClose={() => setInfoOpen(false)}
+          title={selectedFiles.length === 1 ? 'File info' : 'Selection info'}
+        >
+          {selectedFiles.length === 1 ? (
+            <div className="px-5 py-4 space-y-4">
+              <p className="text-[14px] font-semibold text-white break-all">
+                {getDisplayFileName(selectedFiles[0])}
+              </p>
+              <dl className="space-y-2.5 text-[13px]">
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Type</dt>
+                  <dd className="text-[#E5E5E5]">{formatCategoryLabel(selectedFiles[0].category)}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Size</dt>
+                  <dd className="text-[#E5E5E5] tabular-nums">
+                    {formatBytes(selectedFiles[0].sizeBytes)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Date taken</dt>
+                  <dd className="text-[#E5E5E5] tabular-nums text-right">
+                    {formatDateTime(selectedFiles[0].createdAt)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Last modified</dt>
+                  <dd className="text-[#E5E5E5] tabular-nums text-right">
+                    {formatDateTime(selectedFiles[0].updatedAt)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E] shrink-0">Location</dt>
+                  <dd className="text-[#E5E5E5] text-right break-words">
+                    {getFolderLocationLabel(selectedFiles[0].folderId)}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          ) : selectedFiles.length > 1 ? (
+            <div className="px-5 py-4">
+              <dl className="space-y-3 text-[13px]">
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Items selected</dt>
+                  <dd className="text-white font-semibold tabular-nums">{selectedFiles.length}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Total size</dt>
+                  <dd className="text-white font-semibold tabular-nums">
+                    {formatBytes(selectedTotalBytes)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Images</dt>
+                  <dd className="text-[#E5E5E5] tabular-nums">
+                    {selectedFiles.filter((f) => f.category === 'image').length}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Videos</dt>
+                  <dd className="text-[#E5E5E5] tabular-nums">
+                    {selectedFiles.filter((f) => f.category === 'video').length}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          ) : null}
+        </MobileBottomSheet>
+      </div>
+
+      {/* Mobile Media Tile Action Sheet */}
+      <div className="md:hidden">
+        <MobileBottomSheet
+          open={Boolean(mobileActionFile)}
+          onClose={() => setMobileActionFile(null)}
+          title={mobileActionFile ? getDisplayFileName(mobileActionFile) : ''}
+        >
+          {mobileActionFile && (
+            <div className="py-1 text-[14.5px]">
+              <button
+                type="button"
+                onClick={() => {
+                  const f = mobileActionFile;
+                  setMobileActionFile(null);
+                  onPreviewFile(f, items);
+                }}
+                className="w-full min-h-[48px] px-5 flex items-center gap-3.5 text-left text-white active:bg-[#2A2A2A]"
+              >
+                <Play size={18} className="text-[#A3A3A3] shrink-0" />
+                <span>Preview</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const f = mobileActionFile;
+                  setMobileActionFile(null);
+                  toggleItemSelect(f.id);
+                }}
+                className="w-full min-h-[48px] px-5 flex items-center gap-3.5 text-left text-white active:bg-[#2A2A2A]"
+              >
+                <Check size={18} className="text-[#A3A3A3] shrink-0" />
+                <span>{selectedIds.has(mobileActionFile.id) ? 'Deselect' : 'Select'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const f = mobileActionFile;
+                  setMobileActionFile(null);
+                  onToggleFavorite(f);
+                }}
+                className="w-full min-h-[48px] px-5 flex items-center gap-3.5 text-left text-white active:bg-[#2A2A2A]"
+              >
+                <Heart
+                  size={18}
+                  className={mobileActionFile.isFavorite ? 'fill-white text-white shrink-0' : 'text-[#A3A3A3] shrink-0'}
+                />
+                <span>{mobileActionFile.isFavorite ? 'Remove from favourites' : 'Add to favourites'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const f = mobileActionFile;
+                  setMobileActionFile(null);
+                  onAddToCollection(f);
+                }}
+                className="w-full min-h-[48px] px-5 flex items-center gap-3.5 text-left text-white active:bg-[#2A2A2A]"
+              >
+                <FolderPlus size={18} className="text-[#A3A3A3] shrink-0" />
+                <span>{mobileActionFile.category === 'video' ? 'Add to playlist' : 'Add to album'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const f = mobileActionFile;
+                  setMobileActionFile(null);
+                  onShareFile(f);
+                }}
+                className="w-full min-h-[48px] px-5 flex items-center gap-3.5 text-left text-white active:bg-[#2A2A2A]"
+              >
+                <Link2 size={18} className="text-[#A3A3A3] shrink-0" />
+                <span>Share link</span>
+              </button>
+              {onOpenFolderInDrive && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const f = mobileActionFile;
+                    setMobileActionFile(null);
+                    onOpenFolderInDrive(f.folderId);
+                  }}
+                  className="w-full min-h-[48px] px-5 flex items-center gap-3.5 text-left text-white active:bg-[#2A2A2A]"
+                >
+                  <FolderOpen size={18} className="text-[#A3A3A3] shrink-0" />
+                  <span>Show in Cloud drive</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const f = mobileActionFile;
+                  setMobileActionFile(null);
+                  onDownloadFile(f);
+                }}
+                className="w-full min-h-[48px] px-5 flex items-center gap-3.5 text-left text-white active:bg-[#2A2A2A]"
+              >
+                <CircleArrowDown size={18} className="text-[#A3A3A3] shrink-0" />
+                <span>Download</span>
+              </button>
+              <div className="my-1 border-t border-[#2E2E2E]" />
+              <button
+                type="button"
+                onClick={() => {
+                  const f = mobileActionFile;
+                  setMobileActionFile(null);
+                  onTrashFile(f);
+                }}
+                className="w-full min-h-[48px] px-5 flex items-center gap-3.5 text-left text-[#F87171] active:bg-[#2A2A2A]"
+              >
+                <Trash2 size={18} className="shrink-0" />
+                <span>Move to Rubbish bin</span>
+              </button>
+            </div>
+          )}
+        </MobileBottomSheet>
       </div>
     </div>
   );

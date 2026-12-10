@@ -113,6 +113,7 @@ export function TopHeader({
   const [notifFilter, setNotifFilter] = useState<'all' | 'files' | 'shares'>('all');
   const [notifFilterMenuOpen, setNotifFilterMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const launcherRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
   const userRef = useRef<HTMLDivElement>(null);
@@ -159,21 +160,120 @@ export function TopHeader({
     shares: 'Shared links',
   };
 
+  const showMobileChrome = activePage !== 'profile' && activePage !== 'settings';
+  const showMobileSearchBar =
+    showMobileChrome && activePage !== 'home' && (mobileSearchOpen || searchQuery.length > 0);
+
   return (
-    <header
-      className={`h-[60px] px-4 md:px-6 flex items-center justify-between gap-4 shrink-0 ${
-        activePage === 'devices' ? 'bg-[#161616]' : 'bg-[#141414]'
-      }`}
-    >
-      <div className="flex items-center gap-3 flex-1 min-w-0">
-        <button
-          type="button"
-          onClick={onOpenMobileMenu}
-          aria-label="Open menu"
-          className="md:hidden p-2 -ml-1 text-[#D4D4D4] hover:text-white hover:bg-[#242424] rounded"
+    <>
+      {/* Mobile Compact Header (< md) */}
+      {showMobileChrome && (
+        <div
+          className={`md:hidden shrink-0 ${
+            activePage === 'devices' ? 'bg-[#161616]' : 'bg-[#141414]'
+          }`}
         >
-          <Menu size={20} />
-        </button>
+          <header className="h-[52px] px-4 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('drive')}
+              className="flex items-center gap-2.5 min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D91B23] rounded"
+            >
+              <span className="w-7 h-7 rounded-full bg-[#D91B23] flex items-center justify-center text-white font-bold text-[14px] shrink-0">
+                K
+              </span>
+              <span className="text-[16px] font-bold text-white tracking-tight truncate">
+                Kadam Cloud
+              </span>
+            </button>
+
+            <div className="flex items-center gap-0.5 shrink-0">
+              {activePage !== 'home' && (
+                <button
+                  type="button"
+                  onClick={() => setMobileSearchOpen((v) => !v)}
+                  aria-label={mobileSearchOpen ? 'Close search' : 'Search files'}
+                  className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors ${
+                    mobileSearchOpen || searchQuery
+                      ? 'text-white bg-[#242424]'
+                      : 'text-[#D4D4D4] active:bg-[#242424]'
+                  }`}
+                >
+                  <Search size={19} strokeWidth={1.9} />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onNavigate('profile')}
+                aria-label="Open Account"
+                className="w-11 h-11 rounded-full flex items-center justify-center active:bg-[#242424] transition-colors"
+              >
+                <UserAvatar
+                  src={profile.avatarUrl}
+                  alt={profile.fullName || 'Profile'}
+                  initials={initials}
+                  className="w-8 h-8 text-[12px] font-semibold"
+                />
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenMobileMenu}
+                aria-label="Open menu"
+                className="w-11 h-11 -mr-2 rounded-full flex items-center justify-center text-white active:bg-[#242424] transition-colors"
+              >
+                <Menu size={22} strokeWidth={1.9} />
+              </button>
+            </div>
+          </header>
+
+          {showMobileSearchBar && (
+            <div className="px-4 pb-2.5">
+              <div className="h-[40px] bg-[#1B1B1B] border border-[#383838] focus-within:border-[#666666] rounded-[8px] flex items-center px-3 gap-2">
+                <Search size={16} className="text-[#A3A3A3] shrink-0" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => onSearchChange(e.target.value)}
+                  placeholder={`Search ${scopeLabel}`}
+                  aria-label="Search files and folders"
+                  className="flex-1 min-w-0 bg-transparent text-[14px] text-white placeholder-[#7A7A7A] outline-none"
+                />
+                {(searchQuery || mobileSearchOpen) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSearchChange('');
+                      setMobileSearchOpen(false);
+                    }}
+                    aria-label="Clear search"
+                    className="w-8 h-8 -mr-1 rounded-full flex items-center justify-center text-[#A3A3A3] active:text-white"
+                  >
+                    <X size={16} />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Desktop Header (>= md) — Untouched */}
+      <header
+        className={`hidden md:flex h-[60px] px-4 md:px-6 items-center justify-between gap-4 shrink-0 ${
+          activePage === 'devices' ? 'bg-[#161616]' : 'bg-[#141414]'
+        }`}
+      >
+        <div className="flex items-center gap-3 flex-1 min-w-0">
+          <button
+            type="button"
+            onClick={onOpenMobileMenu}
+            aria-label="Open menu"
+            className="md:hidden p-2 -ml-1 text-[#D4D4D4] hover:text-white hover:bg-[#242424] rounded"
+          >
+            <Menu size={20} />
+          </button>
 
         {/* Compact Upload / New Folder Buttons when Drive Toolbar is Collapsed */}
         {showCompactDriveActions && (
@@ -595,6 +695,7 @@ export function TopHeader({
           )}
         </div>
       </div>
-    </header>
+      </header>
+    </>
   );
 }

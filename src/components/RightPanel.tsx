@@ -173,7 +173,7 @@ export function RightPanel({
   };
 
   const content = (
-    <aside className="w-[310px] sm:w-[332px] h-full bg-[#191919] border-l border-[#2B2B2B] flex flex-col shrink-0">
+    <aside className="w-[min(100vw,340px)] sm:w-[332px] h-full bg-[#191919] border-l border-[#2B2B2B] flex flex-col shrink-0">
       {/* Header */}
       <div className="px-5 pt-4 pb-3 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2.5">
@@ -540,7 +540,7 @@ export function RightPanel({
   return (
     <>
       <div className="hidden lg:flex h-full shrink-0">{content}</div>
-      <div className="fixed inset-0 z-40 flex justify-end lg:hidden">
+      <div className="fixed inset-0 z-50 flex justify-end lg:hidden">
         <div className="fixed inset-0 bg-black/60" onClick={onClose} aria-hidden="true" />
         <div className="relative z-10 h-full">{content}</div>
       </div>
