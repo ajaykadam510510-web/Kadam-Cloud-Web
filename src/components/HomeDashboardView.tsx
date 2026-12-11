@@ -316,7 +316,7 @@ export function HomeDashboardView({
     .toUpperCase();
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 sm:px-8 pb-24 md:pb-8 pt-3 md:pt-2">
+    <div className="flex-1 overflow-y-auto px-4 sm:px-8 pb-8 pt-3 md:pt-2">
       <div className="max-w-[780px] mx-auto space-y-4 sm:space-y-5">
         {/* Mobile Back Link */}
         <div className="md:hidden">

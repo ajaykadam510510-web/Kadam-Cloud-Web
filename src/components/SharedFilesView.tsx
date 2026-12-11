@@ -266,7 +266,7 @@ export function SharedFilesView({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto pb-24">
+        <div className="flex-1 overflow-y-auto pb-6">
           {mobileTab === 'incoming' && (
             <div className="px-6 py-16 flex flex-col items-center justify-center text-center">
               <div className="w-20 h-20 rounded-2xl bg-[#1E1E1E] border border-[#2F2F2F] flex items-center justify-center mb-5 text-[#EF4444]">

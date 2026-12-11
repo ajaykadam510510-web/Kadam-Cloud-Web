@@ -1284,7 +1284,7 @@ export function DriveView({
             type="button"
             onClick={() => setMobilePlusOpen(true)}
             aria-label="Add file or folder"
-            className="fixed right-4 bottom-[72px] z-20 w-12 h-12 rounded-[12px] bg-white active:bg-[#E5E5E5] text-[#141414] shadow-2xl flex items-center justify-center transition-transform active:scale-95"
+            className="fixed right-4 bottom-5 z-20 w-12 h-12 rounded-[12px] bg-white active:bg-[#E5E5E5] text-[#141414] shadow-2xl flex items-center justify-center transition-transform active:scale-95"
           >
             <Plus size={24} strokeWidth={2.2} />
           </button>

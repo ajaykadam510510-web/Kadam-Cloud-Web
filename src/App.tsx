@@ -50,7 +50,6 @@ import {
   ShareModal,
   UpgradeModal,
 } from './components/Modals';
-import { MobileBottomNav } from './components/MobileBottomNav';
 
 export default function App() {
   const [shareToken, setShareToken] = useState<string | null>(() => {
@@ -1052,7 +1051,7 @@ export default function App() {
         )}
 
         {activePage === 'object-storage' && (
-          <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-3 pb-24 md:pb-6 bg-[#161616]">
+          <div className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-3 pb-6 bg-[#161616]">
             <h1 className="text-[15.5px] font-bold text-white mb-4">Object storage</h1>
             <div className="border-t border-[#2E2E2E] pt-10 text-[13px] text-[#8E8E8E]">
               No object storage buckets configured yet.
@@ -1151,7 +1150,7 @@ export default function App() {
 
       {/* Upload Progress Toast */}
       {uploadProgress && (
-        <div className="fixed bottom-[72px] md:bottom-5 left-4 right-4 md:left-auto md:right-5 z-50 md:w-72 bg-[#1E1E1E] border border-[#383838] rounded-[6px] p-4 shadow-2xl">
+        <div className="fixed bottom-5 left-4 right-4 md:left-auto md:right-5 z-50 md:w-72 bg-[#1E1E1E] border border-[#383838] rounded-[6px] p-4 shadow-2xl">
           <div className="flex items-center justify-between text-[13px] mb-2">
             <span className="font-semibold text-white">Uploading files...</span>
             <span className="text-[#A3A3A3] tabular-nums">
@@ -1244,15 +1243,6 @@ export default function App() {
         onSelectPlan={async (planName) => {
           const updated = await cloudClient.updateProfile(profile.id, { planName });
           setProfile(updated);
-        }}
-      />
-
-      <MobileBottomNav
-        activePage={activePage}
-        onNavigate={(page) => {
-          setActivePage(page);
-          if (page !== 'drive') setCurrentFolderId(null);
-          if (page !== 'devices') setActiveDeviceScopeName(null);
         }}
       />
     </div>

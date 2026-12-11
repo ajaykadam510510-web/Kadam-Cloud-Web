@@ -926,7 +926,7 @@ export function MediaView({
 
       {/* Main Timeline Body + Info Drawer + Right Scrubber */}
       <div className="flex-1 flex min-h-0 relative">
-        <div className="flex-1 overflow-y-auto pr-0 sm:pr-4 pb-24 md:pb-4 space-y-6">
+        <div className="flex-1 overflow-y-auto pr-0 sm:pr-4 pb-6 md:pb-4 space-y-6">
           {items.length === 0 ? (
             <div className="py-16 px-4 text-center border border-dashed border-[#2B2B2B] rounded-[6px]">
               <p className="text-[15px] font-semibold text-white mb-1">

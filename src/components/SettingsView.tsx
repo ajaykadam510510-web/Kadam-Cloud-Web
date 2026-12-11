@@ -897,7 +897,7 @@ export function SettingsView({
   const activeSectionMeta = SETTINGS_NAV.find((item) => item.id === activeSection);
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 sm:px-8 pt-2 pb-24 md:pb-12 bg-[#141414]">
+    <div className="flex-1 overflow-y-auto px-4 sm:px-8 pt-2 pb-8 md:pb-12 bg-[#141414]">
       <div className="max-w-[780px] mx-auto">
         {/* Mobile Settings Root Menu (matching cc2d1463.jpg) */}
         {mobileSubView === 'menu' && (

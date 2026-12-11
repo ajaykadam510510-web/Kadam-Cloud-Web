@@ -1788,7 +1788,7 @@ export function DeviceCentreView({
         />
 
         {/* Mobile Device Detail View */}
-        <div className="md:hidden flex-1 flex flex-col min-h-0 overflow-y-auto px-4 pt-2 pb-24">
+        <div className="md:hidden flex-1 flex flex-col min-h-0 overflow-y-auto px-4 pt-2 pb-6">
           <div className="flex items-center justify-between gap-2 mb-3">
             <button
               type="button"
@@ -3312,7 +3312,7 @@ export function DeviceCentreView({
       />
 
       {/* Mobile Device Centre List View */}
-      <div className="md:hidden flex-1 flex flex-col min-h-0 overflow-y-auto px-4 pt-3 pb-24">
+      <div className="md:hidden flex-1 flex flex-col min-h-0 overflow-y-auto px-4 pt-3 pb-6">
         <div className="flex items-center gap-2.5 mb-3">
           <button
             type="button"

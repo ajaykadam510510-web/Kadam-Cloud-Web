@@ -208,7 +208,7 @@ export function CollectionsView({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto pb-24 md:pb-0">
+        <div className="flex-1 overflow-y-auto pb-6 md:pb-0">
           {albumFiles.length === 0 ? (
             <div className="py-16 text-center border border-dashed border-[#2B2B2B] rounded-[6px]">
               <p className="text-[15px] font-semibold text-white mb-1">Album is empty</p>
@@ -344,7 +344,7 @@ export function CollectionsView({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 flex-1 min-h-0 overflow-y-auto pb-24 md:pb-0">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 flex-1 min-h-0 overflow-y-auto pb-6 md:pb-0">
           {/* Embedded Media Player */}
           <div className="lg:col-span-2 bg-[#1A1A1A] border border-[#2A2A2A] rounded-[6px] p-4 flex flex-col">
             {currentTrack ? (
@@ -551,7 +551,7 @@ export function CollectionsView({
         </>
       )}
 
-      <div className="flex-1 overflow-y-auto flex flex-col pb-24 md:pb-0">
+      <div className="flex-1 overflow-y-auto flex flex-col pb-6 md:pb-0">
         {list.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center py-16 px-4 text-center">
             {kind === 'albums' ? (

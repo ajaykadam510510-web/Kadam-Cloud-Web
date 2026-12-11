@@ -306,7 +306,7 @@ export function RecycleBinView({
           </p>
         </div>
 
-        <div className="flex-1 overflow-y-auto pb-24">
+        <div className="flex-1 overflow-y-auto pb-6">
           {totalItems === 0 ? (
             <div className="mx-4 mt-2 py-14 px-5 text-center border border-dashed border-[#2B2B2B] rounded-[10px]">
               <p className="text-[16px] font-semibold text-white mb-1">
