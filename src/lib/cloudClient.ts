@@ -7,7 +7,6 @@ import {
   FileCategory,
   Playlist,
   PublicConfig,
-  PublicShareFileItem,
   PublicSharePayload,
   SharedLink,
   UserPreferences,
@@ -32,6 +31,11 @@ import {
 } from './trashUtils';
 import type { TrashMetaFields } from '../types/cloud';
 import { isPrivatePreviewOrigin } from './shareUrl';
+import { isOwnedStoragePath, resolveShareLinkFromClient } from './shareResolution';
+import { isMissingTableOrColumnError, sanitizeSupabaseError } from './errorSanitizer';
+import { generateSecureShareToken } from './shareToken';
+import { validateStrongPassword } from './passwordPolicy';
+import type { CloudContact, CloudNote } from '../types/cloud';
 
 export function mapFolderRow(r: Record<string, any>): CloudFolder {
   const trashMeta = detectRowTrashMetadata(r);
@@ -110,18 +114,6 @@ export function mapShareRow(r: Record<string, any>): SharedLink {
   };
 }
 
-function generateShareToken(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID().replace(/-/g, '').slice(0, 16);
-  }
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const bytes = new Uint8Array(8);
-    crypto.getRandomValues(bytes);
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`.slice(0, 16);
-}
-
 function chunkArray<T>(items: T[], size = 100): T[][] {
   const chunks: T[][] = [];
   for (let i = 0; i < items.length; i += size) {
@@ -148,14 +140,7 @@ function formatSupabaseAuthError(
   error: { message: string; status?: number; code?: string } | null,
   fallback: string
 ): string {
-  if (!error) return fallback;
-  if (import.meta.env.DEV) {
-    const meta = [error.code, error.status ? `HTTP ${error.status}` : null]
-      .filter(Boolean)
-      .join(' · ');
-    return meta ? `${error.message} (${meta})` : error.message;
-  }
-  return error.message || fallback;
+  return sanitizeSupabaseError(error, fallback);
 }
 
 class CloudClient {
@@ -209,13 +194,93 @@ class CloudClient {
     return pgMatch?.[1] ?? null;
   }
 
+  private isUuid(val: unknown): val is string {
+    return (
+      typeof val === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val.trim())
+    );
+  }
+
+  private normalizeUuid(raw: unknown): string {
+    return this.isUuid(raw) ? raw.trim() : crypto.randomUUID();
+  }
+
+  private sanitizeOwnedAvatarPath(
+    uid: string,
+    rawPath: string | null | undefined,
+    bucket: string
+  ): string | null {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+    const cleaned = rawPath
+      .trim()
+      .replace(/^\/+/, '')
+      .replace(new RegExp(`^${bucket}/`), '');
+    const validation = validateAvatarObjectPath(uid, cleaned);
+    return validation.valid ? validation.path : null;
+  }
+
+  private async resolveVerifiedUserId(explicitUserId?: string): Promise<string> {
+    const sb = this.getSupabase();
+    const { data, error } = await sb.auth.getSession();
+    let sessionUid = data.session?.user?.id || '';
+    if (!sessionUid && !error) {
+      const { data: userRes } = await sb.auth.getUser();
+      sessionUid = userRes.user?.id || '';
+    }
+    if (!sessionUid) {
+      throw new Error('Authenticated user session is required.');
+    }
+    if (explicitUserId && explicitUserId.trim() !== sessionUid) {
+      throw new Error('Permission denied for another user account.');
+    }
+    return sessionUid;
+  }
+
+  private async reauthenticateCurrentUser(
+    currentPassword: string
+  ): Promise<{ uid: string; email: string }> {
+    const cfg = await this.init();
+    const sb = this.getSupabase();
+    if (!cfg.configured || !cfg.supabaseUrl || !cfg.supabaseAnonKey) {
+      throw new Error('Authentication service is not configured.');
+    }
+    const { data: userRes, error: userErr } = await sb.auth.getUser();
+    const currentUser = userRes.user;
+    if (userErr || !currentUser?.id || !currentUser.email) {
+      throw new Error('Authenticated user session is required.');
+    }
+    if (!currentPassword) {
+      throw new Error('Current password is required to verify your identity.');
+    }
+
+    // Use a non-persisting ephemeral client so re-auth never clobbers the active session
+    const ephemeral = createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+    });
+    const { data: reauthData, error: reauthErr } = await ephemeral.auth.signInWithPassword({
+      email: currentUser.email,
+      password: currentPassword,
+    });
+    if (reauthErr || !reauthData.user || reauthData.user.id !== currentUser.id) {
+      throw new Error('Current password is incorrect.');
+    }
+
+    return { uid: currentUser.id, email: currentUser.email };
+  }
+
   private async updateRowWithSchemaFallback(
     table: 'folders' | 'files',
     id: string,
     rawUpdates: Record<string, unknown>,
-    onNoTrashColumnFallback?: () => Record<string, unknown>
+    onNoTrashColumnFallback?: () => Record<string, unknown>,
+    userId?: string
   ): Promise<void> {
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
     const updates: Record<string, unknown> = { ...rawUpdates };
     const trashColumns = new Set([
       'deleted_at',
@@ -237,7 +302,11 @@ class CloudClient {
 
       if (Object.keys(updates).length === 0) return;
 
-      const { error } = await sb.from(table).update(updates).eq('id', id);
+      const { error } = await sb
+        .from(table)
+        .update(updates)
+        .eq('id', id)
+        .eq('user_id', ownerId);
       if (!error) return;
 
       const missingCol = this.extractMissingColumnError(error.message || '');
@@ -248,7 +317,7 @@ class CloudClient {
         continue;
       }
 
-      throw new Error(error.message);
+      throw new Error(sanitizeSupabaseError(error, 'Unable to update item.'));
     }
   }
 
@@ -406,6 +475,71 @@ class CloudClient {
     );
   }
 
+  private mapDeviceRow(row: Record<string, any>): CloudDeviceEntry {
+    return {
+      id: String(row.id),
+      name: String(row.name || 'Device'),
+      platform: (row.platform || 'android') as CloudDeviceEntry['platform'],
+      kind: row.kind === 'sync' ? 'sync' : 'backup',
+      folderId: row.folder_id ?? null,
+      folderIds: Array.isArray(row.folder_ids) ? row.folder_ids : [],
+      folderStatuses:
+        row.folder_statuses && typeof row.folder_statuses === 'object'
+          ? row.folder_statuses
+          : undefined,
+      folderKinds:
+        row.folder_kinds && typeof row.folder_kinds === 'object' ? row.folder_kinds : undefined,
+      status: (row.status || 'active') as CloudDeviceEntry['status'],
+      attentionNote: typeof row.attention_note === 'string' ? row.attention_note : undefined,
+      deviceModel: typeof row.device_model === 'string' ? row.device_model : undefined,
+      androidVersion: typeof row.android_version === 'string' ? row.android_version : undefined,
+      deviceIdentifier:
+        typeof row.device_identifier === 'string' ? row.device_identifier : undefined,
+      pairedAt: typeof row.paired_at === 'string' ? row.paired_at : undefined,
+      lastSeenAt: typeof row.last_seen_at === 'string' ? row.last_seen_at : undefined,
+      lastBackupAt: typeof row.last_backup_at === 'string' ? row.last_backup_at : undefined,
+      lastSyncAt: typeof row.last_sync_at === 'string' ? row.last_sync_at : undefined,
+      backupConfig:
+        row.backup_config && typeof row.backup_config === 'object' ? row.backup_config : undefined,
+      syncConfigs: Array.isArray(row.sync_configs) ? row.sync_configs : undefined,
+      backupHistory: Array.isArray(row.backup_history) ? row.backup_history : undefined,
+      createdAt: String(row.created_at || new Date().toISOString()),
+      updatedAt: String(row.updated_at || row.created_at || new Date().toISOString()),
+    };
+  }
+
+  private toDeviceRow(userId: string, d: CloudDeviceEntry): Record<string, unknown> {
+    return {
+      id: this.normalizeUuid(d.id),
+      user_id: userId,
+      folder_id: this.isUuid(d.folderId) ? d.folderId : null,
+      name: String(d.name || 'Device').slice(0, 120),
+      platform: ['android', 'desktop', 'ios', 'tablet'].includes(d.platform)
+        ? d.platform
+        : 'android',
+      kind: d.kind === 'sync' ? 'sync' : 'backup',
+      status: ['active', 'attention', 'paused', 'disconnected'].includes(d.status)
+        ? d.status
+        : 'active',
+      folder_ids: Array.isArray(d.folderIds) ? d.folderIds : [],
+      folder_statuses: d.folderStatuses || {},
+      folder_kinds: d.folderKinds || {},
+      attention_note: d.attentionNote ?? null,
+      device_model: d.deviceModel ?? null,
+      android_version: d.androidVersion ?? null,
+      device_identifier: d.deviceIdentifier ?? null,
+      paired_at: d.pairedAt ?? null,
+      last_seen_at: d.lastSeenAt ?? null,
+      last_backup_at: d.lastBackupAt ?? null,
+      last_sync_at: d.lastSyncAt ?? null,
+      backup_config: d.backupConfig ?? null,
+      sync_configs: Array.isArray(d.syncConfigs) ? d.syncConfigs : [],
+      backup_history: Array.isArray(d.backupHistory) ? d.backupHistory : [],
+      created_at: d.createdAt || new Date().toISOString(),
+      updated_at: d.updatedAt || new Date().toISOString(),
+    };
+  }
+
   async fetchSupabaseProfile(
     uid: string,
     email: string,
@@ -413,9 +547,18 @@ class CloudClient {
     createdAt?: string
   ): Promise<UserProfile> {
     const sb = this.getSupabase();
-    const [{ data, error }, { data: authData }] = await Promise.all([
+    const [
+      { data, error },
+      { data: authData },
+      contactsRes,
+      notesRes,
+      devicesRes,
+    ] = await Promise.all([
       sb.from('profiles').select('*').eq('id', uid).maybeSingle(),
       sb.auth.getUser(),
+      sb.from('user_contacts').select('*').eq('user_id', uid).order('created_at', { ascending: false }),
+      sb.from('user_notes').select('*').eq('user_id', uid).order('created_at', { ascending: false }),
+      sb.from('user_devices').select('*').eq('user_id', uid).order('created_at', { ascending: false }),
     ]);
     let row = data;
 
@@ -436,12 +579,218 @@ class CloudClient {
 
     const meta = (authData?.user?.user_metadata || {}) as Record<string, unknown>;
     const bucket = this.config!.storageBucket;
-    const rawAvatarPath = row?.avatar_path || null;
-    const resolvedAvatarPath = rawAvatarPath
-      ? rawAvatarPath.trim().replace(/^\/+/, '').replace(new RegExp(`^${bucket}/`), '')
-      : null;
+    const resolvedAvatarPath = this.sanitizeOwnedAvatarPath(uid, row?.avatar_path, bucket);
+    const avatarUrl = await this.resolveAvatarUrl(uid, resolvedAvatarPath);
 
-    const avatarUrl = await this.resolveAvatarUrl(resolvedAvatarPath);
+    const contactsTableAvailable = !isMissingTableOrColumnError(contactsRes.error?.message || '');
+    const notesTableAvailable = !isMissingTableOrColumnError(notesRes.error?.message || '');
+    const devicesTableAvailable = !isMissingTableOrColumnError(devicesRes.error?.message || '');
+    const profileDobColumnsAvailable =
+      Boolean(row) &&
+      'birth_day' in row &&
+      'birth_month' in row &&
+      'birth_year' in row &&
+      'country' in row;
+
+    let legacyDevices: CloudDeviceEntry[] = [];
+    try {
+      const cached = window.localStorage.getItem(`kadam_devices_v1_${uid}`);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) legacyDevices = parsed;
+      }
+    } catch {
+      // ignore
+    }
+
+    let contactsList: CloudContact[] = contactsTableAvailable
+      ? (contactsRes.data || []).map((r: Record<string, any>) => ({
+          id: String(r.id),
+          name: String(r.name || ''),
+          email: String(r.email || ''),
+          createdAt: String(r.created_at || new Date().toISOString()),
+        }))
+      : Array.isArray(meta.contacts)
+        ? (meta.contacts as CloudContact[])
+        : [];
+
+    let notesList: CloudNote[] = notesTableAvailable
+      ? (notesRes.data || []).map((r: Record<string, any>) => ({
+          id: String(r.id),
+          text: String(r.text || ''),
+          createdAt: String(r.created_at || new Date().toISOString()),
+        }))
+      : Array.isArray(meta.notes)
+        ? (meta.notes as CloudNote[])
+        : [];
+
+    let devicesList: CloudDeviceEntry[] = devicesTableAvailable
+      ? (devicesRes.data || []).map((r: Record<string, any>) => this.mapDeviceRow(r))
+      : Array.isArray(meta.devices)
+        ? (meta.devices as CloudDeviceEntry[])
+        : legacyDevices;
+
+    let birthDay =
+      profileDobColumnsAvailable && typeof row?.birth_day === 'string'
+        ? row.birth_day
+        : typeof meta.birth_day === 'string'
+          ? meta.birth_day
+          : '';
+    let birthMonth =
+      profileDobColumnsAvailable && typeof row?.birth_month === 'string'
+        ? row.birth_month
+        : typeof meta.birth_month === 'string'
+          ? meta.birth_month
+          : '';
+    let birthYear =
+      profileDobColumnsAvailable && typeof row?.birth_year === 'string'
+        ? row.birth_year
+        : typeof meta.birth_year === 'string'
+          ? meta.birth_year
+          : '';
+    let country =
+      profileDobColumnsAvailable && typeof row?.country === 'string' && row.country
+        ? row.country
+        : typeof meta.country === 'string' && meta.country
+          ? meta.country
+          : 'India';
+
+    // Non-destructive one-time migration from legacy auth.users.user_metadata / localStorage into RLS tables
+    const metaScrubPatch: Record<string, unknown> = {};
+    if (contactsTableAvailable && Array.isArray(meta.contacts) && meta.contacts.length > 0) {
+      if (contactsList.length === 0) {
+        const rows = (meta.contacts as CloudContact[]).map((c) => ({
+          id: this.normalizeUuid(c.id),
+          user_id: uid,
+          name: String(c.name || ''),
+          email: String(c.email || ''),
+          created_at: c.createdAt || new Date().toISOString(),
+        }));
+        const { data: migratedContacts, error: migContactsErr } = await sb
+          .from('user_contacts')
+          .upsert(rows, { onConflict: 'id' })
+          .select('*');
+        if (!migContactsErr && migratedContacts) {
+          contactsList = migratedContacts.map((r: Record<string, any>) => ({
+            id: String(r.id),
+            name: String(r.name || ''),
+            email: String(r.email || ''),
+            createdAt: String(r.created_at || new Date().toISOString()),
+          }));
+          metaScrubPatch.contacts = null;
+        }
+      } else {
+        metaScrubPatch.contacts = null;
+      }
+    } else if (contactsTableAvailable && 'contacts' in meta && meta.contacts !== null) {
+      metaScrubPatch.contacts = null;
+    }
+
+    if (notesTableAvailable && Array.isArray(meta.notes) && meta.notes.length > 0) {
+      if (notesList.length === 0) {
+        const rows = (meta.notes as CloudNote[]).map((n) => ({
+          id: this.normalizeUuid(n.id),
+          user_id: uid,
+          text: String(n.text || ''),
+          created_at: n.createdAt || new Date().toISOString(),
+        }));
+        const { data: migratedNotes, error: migNotesErr } = await sb
+          .from('user_notes')
+          .upsert(rows, { onConflict: 'id' })
+          .select('*');
+        if (!migNotesErr && migratedNotes) {
+          notesList = migratedNotes.map((r: Record<string, any>) => ({
+            id: String(r.id),
+            text: String(r.text || ''),
+            createdAt: String(r.created_at || new Date().toISOString()),
+          }));
+          metaScrubPatch.notes = null;
+        }
+      } else {
+        metaScrubPatch.notes = null;
+      }
+    } else if (notesTableAvailable && 'notes' in meta && meta.notes !== null) {
+      metaScrubPatch.notes = null;
+    }
+
+    const legacyDeviceSource =
+      Array.isArray(meta.devices) && meta.devices.length > 0
+        ? (meta.devices as CloudDeviceEntry[])
+        : legacyDevices;
+    if (devicesTableAvailable && legacyDeviceSource.length > 0) {
+      if (devicesList.length === 0) {
+        const rows = legacyDeviceSource.map((d) => this.toDeviceRow(uid, d));
+        const { data: migratedDevices, error: migDevErr } = await sb
+          .from('user_devices')
+          .upsert(rows, { onConflict: 'id' })
+          .select('*');
+        if (!migDevErr && migratedDevices) {
+          devicesList = migratedDevices.map((r: Record<string, any>) => this.mapDeviceRow(r));
+          metaScrubPatch.devices = null;
+          try {
+            window.localStorage.removeItem(`kadam_devices_v1_${uid}`);
+          } catch {
+            // ignore
+          }
+        }
+      } else {
+        metaScrubPatch.devices = null;
+        try {
+          window.localStorage.removeItem(`kadam_devices_v1_${uid}`);
+        } catch {
+          // ignore
+        }
+      }
+    } else if (devicesTableAvailable) {
+      if ('devices' in meta && meta.devices !== null) metaScrubPatch.devices = null;
+      try {
+        window.localStorage.removeItem(`kadam_devices_v1_${uid}`);
+      } catch {
+        // ignore
+      }
+    }
+
+    if (profileDobColumnsAvailable) {
+      const dobPatch: Record<string, unknown> = {};
+      if (!row?.birth_day && typeof meta.birth_day === 'string' && meta.birth_day) {
+        dobPatch.birth_day = meta.birth_day;
+        birthDay = meta.birth_day;
+      }
+      if (!row?.birth_month && typeof meta.birth_month === 'string' && meta.birth_month) {
+        dobPatch.birth_month = meta.birth_month;
+        birthMonth = meta.birth_month;
+      }
+      if (!row?.birth_year && typeof meta.birth_year === 'string' && meta.birth_year) {
+        dobPatch.birth_year = meta.birth_year;
+        birthYear = meta.birth_year;
+      }
+      if (
+        (!row?.country || row.country === 'India') &&
+        typeof meta.country === 'string' &&
+        meta.country
+      ) {
+        dobPatch.country = meta.country;
+        country = meta.country;
+      }
+      let dobOk = true;
+      if (Object.keys(dobPatch).length > 0) {
+        const { error: dobErr } = await sb
+          .from('profiles')
+          .update({ ...dobPatch, updated_at: new Date().toISOString() })
+          .eq('id', uid);
+        dobOk = !dobErr;
+      }
+      if (dobOk) {
+        if ('birth_day' in meta && meta.birth_day !== null) metaScrubPatch.birth_day = null;
+        if ('birth_month' in meta && meta.birth_month !== null) metaScrubPatch.birth_month = null;
+        if ('birth_year' in meta && meta.birth_year !== null) metaScrubPatch.birth_year = null;
+        if ('country' in meta && meta.country !== null) metaScrubPatch.country = null;
+      }
+    }
+
+    if (Object.keys(metaScrubPatch).length > 0) {
+      await sb.auth.updateUser({ data: metaScrubPatch }).catch(() => {});
+    }
 
     const resolvedFullName = row?.full_name || fallbackName || email.split('@')[0] || 'User';
     const nameParts = resolvedFullName.trim().split(/\s+/);
@@ -451,10 +800,10 @@ class CloudClient {
     const preferences: UserPreferences = {
       firstName: typeof meta.first_name === 'string' ? meta.first_name : defaultFirst,
       lastName: typeof meta.last_name === 'string' ? meta.last_name : defaultLast,
-      birthDay: typeof meta.birth_day === 'string' ? meta.birth_day : '',
-      birthMonth: typeof meta.birth_month === 'string' ? meta.birth_month : '',
-      birthYear: typeof meta.birth_year === 'string' ? meta.birth_year : '',
-      country: typeof meta.country === 'string' && meta.country ? meta.country : 'India',
+      birthDay,
+      birthMonth,
+      birthYear,
+      country,
       qrEnabled: typeof meta.qr_enabled === 'boolean' ? meta.qr_enabled : true,
       qrAutoAccept: typeof meta.qr_auto_accept === 'boolean' ? meta.qr_auto_accept : true,
       qrToken:
@@ -541,28 +890,9 @@ class CloudClient {
         typeof meta.contact_verification === 'boolean' ? meta.contact_verification : false,
       soundNotifications:
         typeof meta.sound_notifications === 'boolean' ? meta.sound_notifications : true,
-      contacts: Array.isArray(meta.contacts) ? meta.contacts : [],
-      notes: Array.isArray(meta.notes) ? meta.notes : [],
-      devices: (() => {
-        if (Array.isArray(meta.devices)) {
-          try {
-            window.localStorage.setItem(`kadam_devices_v1_${uid}`, JSON.stringify(meta.devices));
-          } catch {
-            // ignore
-          }
-          return meta.devices;
-        }
-        try {
-          const cached = window.localStorage.getItem(`kadam_devices_v1_${uid}`);
-          if (cached) {
-            const parsed = JSON.parse(cached);
-            if (Array.isArray(parsed)) return parsed;
-          }
-        } catch {
-          // ignore
-        }
-        return [];
-      })(),
+      contacts: contactsList,
+      notes: notesList,
+      devices: devicesList,
       dismissedDeviceFolderIds: Array.isArray(meta.dismissed_device_folder_ids)
         ? meta.dismissed_device_folder_ids
         : [],
@@ -582,18 +912,14 @@ class CloudClient {
     };
   }
 
-  private async resolveAvatarUrl(avatarPath: string | null): Promise<string | null> {
+  private async resolveAvatarUrl(uid: string, avatarPath: string | null): Promise<string | null> {
     if (!avatarPath) return null;
-    if (/^(https?:|data:|blob:)/i.test(avatarPath)) {
-      return avatarPath;
-    }
-
     const sb = this.getSupabase();
     const bucket = this.config!.storageBucket;
-    const cleanPath = avatarPath
-      .trim()
-      .replace(/^\/+/, '')
-      .replace(new RegExp(`^${bucket}/`), '');
+    const cleanPath = this.sanitizeOwnedAvatarPath(uid, avatarPath, bucket);
+    if (!cleanPath) {
+      return null;
+    }
 
     const { data: signed, error: signErr } = await sb.storage
       .from(bucket)
@@ -622,14 +948,19 @@ class CloudClient {
   }
 
   private async verifyStorageObjectAndImage(
+    uid: string,
     bucket: string,
     storagePath: string,
     fallbackSignedUrl: string | null
   ): Promise<string> {
     const sb = this.getSupabase();
-    const slashIdx = storagePath.lastIndexOf('/');
-    const folder = slashIdx >= 0 ? storagePath.slice(0, slashIdx) : '';
-    const fileName = slashIdx >= 0 ? storagePath.slice(slashIdx + 1) : storagePath;
+    const cleanPath = this.sanitizeOwnedAvatarPath(uid, storagePath, bucket);
+    if (!cleanPath) {
+      throw new Error('Invalid avatar storage path.');
+    }
+    const slashIdx = cleanPath.lastIndexOf('/');
+    const folder = slashIdx >= 0 ? cleanPath.slice(0, slashIdx) : '';
+    const fileName = slashIdx >= 0 ? cleanPath.slice(slashIdx + 1) : cleanPath;
 
     const { data: listed } = await sb.storage.from(bucket).list(folder, {
       limit: 20,
@@ -637,7 +968,7 @@ class CloudClient {
     });
     const foundInList = Array.isArray(listed) && listed.some((item) => item.name === fileName);
 
-    const signedUrl = (await this.resolveAvatarUrl(storagePath)) || fallbackSignedUrl;
+    const signedUrl = (await this.resolveAvatarUrl(uid, cleanPath)) || fallbackSignedUrl;
     if (!signedUrl) {
       throw new Error('Uploaded avatar could not be verified with a signed URL.');
     }
@@ -671,10 +1002,8 @@ class CloudClient {
       .maybeSingle();
 
     const rawPath = row ? row.avatar_path || null : profile.avatarPath || null;
-    const cleanPath = rawPath
-      ? rawPath.trim().replace(/^\/+/, '').replace(new RegExp(`^${bucket}/`), '')
-      : null;
-    const freshUrl = await this.resolveAvatarUrl(cleanPath);
+    const cleanPath = this.sanitizeOwnedAvatarPath(profile.id, rawPath, bucket);
+    const freshUrl = await this.resolveAvatarUrl(profile.id, cleanPath);
     return {
       ...profile,
       avatarPath: cleanPath,
@@ -702,6 +1031,11 @@ class CloudClient {
   async signUp(email: string, password: string, fullName: string): Promise<SignUpResult> {
     await this.init();
     const sb = this.getSupabase();
+    const pwValidation = validateStrongPassword(password, { email });
+    if (!pwValidation.valid) {
+      throw new Error(pwValidation.reason || 'Password does not meet security requirements.');
+    }
+
     const { data, error } = await sb.auth.signUp({
       email,
       password,
@@ -762,19 +1096,37 @@ class CloudClient {
     }
   }
 
-  async updatePassword(newPassword: string): Promise<void> {
+  async updatePassword(newPassword: string, currentPassword = ''): Promise<void> {
     await this.init();
     const sb = this.getSupabase();
+    const { email } = await this.reauthenticateCurrentUser(currentPassword);
+    const pwValidation = validateStrongPassword(newPassword, { email });
+    if (!pwValidation.valid) {
+      throw new Error(pwValidation.reason || 'Password does not meet security requirements.');
+    }
+    if (newPassword === currentPassword) {
+      throw new Error('New password must be different from your current password.');
+    }
+
     const { error } = await sb.auth.updateUser({ password: newPassword });
     if (error) {
       throw new Error(formatSupabaseAuthError(error, 'Unable to update password'));
     }
   }
 
-  async updateEmail(newEmail: string): Promise<void> {
+  async updateEmail(newEmail: string, currentPassword = ''): Promise<void> {
     await this.init();
     const sb = this.getSupabase();
-    const { error } = await sb.auth.updateUser({ email: newEmail });
+    const trimmed = newEmail.trim();
+    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    const { email } = await this.reauthenticateCurrentUser(currentPassword);
+    if (trimmed.toLowerCase() === email.trim().toLowerCase()) {
+      throw new Error('New email address must be different from your current email.');
+    }
+
+    const { error } = await sb.auth.updateUser({ email: trimmed });
     if (error) {
       throw new Error(formatSupabaseAuthError(error, 'Unable to update email address'));
     }
@@ -786,6 +1138,7 @@ class CloudClient {
   ): Promise<UserProfile> {
     await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
     const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (patch.fullName !== undefined) updates.full_name = patch.fullName;
     if (patch.defaultView !== undefined) updates.default_view = patch.defaultView;
@@ -801,11 +1154,60 @@ class CloudClient {
     const { data, error } = await sb
       .from('profiles')
       .update(updates)
-      .eq('id', userId)
+      .eq('id', ownerId)
       .select('*')
       .single();
-    if (error) throw new Error(error.message);
-    return this.fetchSupabaseProfile(userId, data.email, data.full_name, data.created_at);
+    if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to update profile.'));
+    return this.fetchSupabaseProfile(ownerId, data.email, data.full_name, data.created_at);
+  }
+
+  private async syncCollectionRows(
+    table: 'user_contacts' | 'user_notes' | 'user_devices',
+    ownerId: string,
+    rows: Array<Record<string, unknown>>
+  ): Promise<{ migrated: boolean }> {
+    const sb = this.getSupabase();
+    const nextIds = rows.map((r) => String(r.id)).filter(Boolean);
+
+    if (rows.length > 0) {
+      const { error: upsertErr } = await sb
+        .from(table)
+        .upsert(rows, { onConflict: 'id' });
+      if (upsertErr) {
+        if (isMissingTableOrColumnError(upsertErr.message || '')) {
+          return { migrated: false };
+        }
+        throw new Error(sanitizeSupabaseError(upsertErr, 'Unable to save workspace data.'));
+      }
+    }
+
+    const { data: existingRows, error: listErr } = await sb
+      .from(table)
+      .select('id')
+      .eq('user_id', ownerId);
+    if (listErr) {
+      if (isMissingTableOrColumnError(listErr.message || '')) {
+        return { migrated: false };
+      }
+      throw new Error(sanitizeSupabaseError(listErr, 'Unable to synchronize workspace data.'));
+    }
+
+    const keepSet = new Set(nextIds);
+    const staleIds = (existingRows || [])
+      .map((r: { id?: string }) => String(r.id || ''))
+      .filter((id) => id && !keepSet.has(id));
+    for (const chunk of chunkArray(staleIds, 100)) {
+      const { error: delErr } = await sb
+        .from(table)
+        .delete()
+        .eq('user_id', ownerId)
+        .in('id', chunk);
+      if (delErr) {
+        throw new Error(sanitizeSupabaseError(delErr, 'Unable to remove deleted items.'));
+      }
+    }
+
+    return { migrated: true };
   }
 
   async updatePreferences(
@@ -815,14 +1217,11 @@ class CloudClient {
   ): Promise<UserProfile> {
     await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
 
     const metaUpdates: Record<string, unknown> = {};
     if (patch.firstName !== undefined) metaUpdates.first_name = patch.firstName;
     if (patch.lastName !== undefined) metaUpdates.last_name = patch.lastName;
-    if (patch.birthDay !== undefined) metaUpdates.birth_day = patch.birthDay;
-    if (patch.birthMonth !== undefined) metaUpdates.birth_month = patch.birthMonth;
-    if (patch.birthYear !== undefined) metaUpdates.birth_year = patch.birthYear;
-    if (patch.country !== undefined) metaUpdates.country = patch.country;
     if (patch.qrEnabled !== undefined) metaUpdates.qr_enabled = patch.qrEnabled;
     if (patch.qrAutoAccept !== undefined) metaUpdates.qr_auto_accept = patch.qrAutoAccept;
     if (patch.qrToken !== undefined) metaUpdates.qr_token = patch.qrToken;
@@ -831,7 +1230,7 @@ class CloudClient {
     if (patch.language !== undefined) {
       metaUpdates.language = patch.language;
       try {
-        window.localStorage.setItem(`kadam_language_v1_${userId}`, patch.language);
+        window.localStorage.setItem(`kadam_language_v1_${ownerId}`, patch.language);
       } catch {
         // ignore
       }
@@ -880,66 +1279,183 @@ class CloudClient {
       metaUpdates.contact_verification = patch.contactVerification;
     if (patch.soundNotifications !== undefined)
       metaUpdates.sound_notifications = patch.soundNotifications;
-    if (patch.contacts !== undefined) metaUpdates.contacts = patch.contacts;
-    if (patch.notes !== undefined) metaUpdates.notes = patch.notes;
-    if (patch.devices !== undefined) {
-      metaUpdates.devices = patch.devices;
-      try {
-        window.localStorage.setItem(`kadam_devices_v1_${userId}`, JSON.stringify(patch.devices));
-      } catch {
-        // ignore
-      }
-    }
     if (patch.dismissedDeviceFolderIds !== undefined) {
       metaUpdates.dismissed_device_folder_ids = patch.dismissedDeviceFolderIds;
     }
 
+    // Store DOB / Country in profiles table (fallback to user_metadata only if SQL columns are not migrated yet)
+    const profileUpdates: Record<string, unknown> = {};
     if (patch.firstName !== undefined || patch.lastName !== undefined) {
       const combined = [patch.firstName ?? '', patch.lastName ?? ''].join(' ').trim();
       if (combined) {
         metaUpdates.full_name = combined;
-        await sb
-          .from('profiles')
-          .update({ full_name: combined, updated_at: new Date().toISOString() })
-          .eq('id', userId);
+        profileUpdates.full_name = combined;
+      }
+    }
+    if (patch.birthDay !== undefined) profileUpdates.birth_day = patch.birthDay;
+    if (patch.birthMonth !== undefined) profileUpdates.birth_month = patch.birthMonth;
+    if (patch.birthYear !== undefined) profileUpdates.birth_year = patch.birthYear;
+    if (patch.country !== undefined) profileUpdates.country = patch.country;
+
+    if (Object.keys(profileUpdates).length > 0) {
+      profileUpdates.updated_at = new Date().toISOString();
+      const { error: profErr } = await sb
+        .from('profiles')
+        .update(profileUpdates)
+        .eq('id', ownerId);
+      if (profErr) {
+        if (isMissingTableOrColumnError(profErr.message || '')) {
+          if (patch.birthDay !== undefined) metaUpdates.birth_day = patch.birthDay;
+          if (patch.birthMonth !== undefined) metaUpdates.birth_month = patch.birthMonth;
+          if (patch.birthYear !== undefined) metaUpdates.birth_year = patch.birthYear;
+          if (patch.country !== undefined) metaUpdates.country = patch.country;
+          if (profileUpdates.full_name) {
+            await sb
+              .from('profiles')
+              .update({ full_name: profileUpdates.full_name, updated_at: new Date().toISOString() })
+              .eq('id', ownerId);
+          }
+        } else {
+          throw new Error(sanitizeSupabaseError(profErr, 'Unable to update profile settings.'));
+        }
+      } else {
+        if (patch.birthDay !== undefined) metaUpdates.birth_day = null;
+        if (patch.birthMonth !== undefined) metaUpdates.birth_month = null;
+        if (patch.birthYear !== undefined) metaUpdates.birth_year = null;
+        if (patch.country !== undefined) metaUpdates.country = null;
       }
     }
 
-    const { data: userRes, error: authErr } = await sb.auth.updateUser({ data: metaUpdates });
-    if (authErr) {
-      throw new Error(formatSupabaseAuthError(authErr, 'Unable to update preferences'));
+    // Store Contacts in user_contacts RLS table
+    if (patch.contacts !== undefined) {
+      const rows = patch.contacts.map((c) => ({
+        id: this.normalizeUuid(c.id),
+        user_id: ownerId,
+        name: String(c.name || ''),
+        email: String(c.email || ''),
+        created_at: c.createdAt || new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }));
+      const res = await this.syncCollectionRows('user_contacts', ownerId, rows);
+      if (!res.migrated) {
+        metaUpdates.contacts = patch.contacts;
+      } else {
+        metaUpdates.contacts = null;
+      }
     }
 
-    const resolvedEmail = userRes.user?.email || emailFallback;
+    // Store Notes in user_notes RLS table
+    if (patch.notes !== undefined) {
+      const rows = patch.notes.map((n) => ({
+        id: this.normalizeUuid(n.id),
+        user_id: ownerId,
+        text: String(n.text || ''),
+        created_at: n.createdAt || new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }));
+      const res = await this.syncCollectionRows('user_notes', ownerId, rows);
+      if (!res.migrated) {
+        metaUpdates.notes = patch.notes;
+      } else {
+        metaUpdates.notes = null;
+      }
+    }
+
+    // Store Devices in user_devices RLS table (never write devices to localStorage)
+    if (patch.devices !== undefined) {
+      try {
+        window.localStorage.removeItem(`kadam_devices_v1_${ownerId}`);
+      } catch {
+        // ignore
+      }
+      const rows = patch.devices.map((d) => this.toDeviceRow(ownerId, d));
+      const res = await this.syncCollectionRows('user_devices', ownerId, rows);
+      if (!res.migrated) {
+        metaUpdates.devices = patch.devices;
+      } else {
+        metaUpdates.devices = null;
+      }
+    }
+
+    let resolvedEmail = emailFallback;
+    let resolvedFullName = '';
+    let resolvedCreatedAt: string | undefined;
+
+    if (Object.keys(metaUpdates).length > 0) {
+      const { data: userRes, error: authErr } = await sb.auth.updateUser({ data: metaUpdates });
+      if (authErr) {
+        throw new Error(formatSupabaseAuthError(authErr, 'Unable to update preferences'));
+      }
+      resolvedEmail = userRes.user?.email || emailFallback;
+      resolvedFullName = (userRes.user?.user_metadata?.full_name as string | undefined) || '';
+      resolvedCreatedAt = userRes.user?.created_at;
+    } else {
+      const { data: userRes } = await sb.auth.getUser();
+      resolvedEmail = userRes.user?.email || emailFallback;
+      resolvedFullName = (userRes.user?.user_metadata?.full_name as string | undefined) || '';
+      resolvedCreatedAt = userRes.user?.created_at;
+    }
+
     return this.fetchSupabaseProfile(
-      userId,
+      ownerId,
       resolvedEmail,
-      (userRes.user?.user_metadata?.full_name as string | undefined) || '',
-      userRes.user?.created_at
+      resolvedFullName,
+      resolvedCreatedAt
     );
   }
 
-  async deleteOwnAccountData(userId: string): Promise<void> {
-    const cfg = await this.init();
+  async deleteOwnAccountData(
+    userId: string,
+    confirmation = 'DELETE',
+    currentPassword = ''
+  ): Promise<void> {
+    await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
 
-    const { data: allFiles } = await sb
-      .from('files')
-      .select('storage_path')
-      .eq('user_id', userId);
-    const paths = (allFiles || []).map((f) => f.storage_path).filter(Boolean);
-    if (paths.length) {
-      await sb.storage.from(cfg.storageBucket).remove(paths);
+    if (confirmation.trim().toUpperCase() !== 'DELETE') {
+      throw new Error('Type DELETE to confirm permanent account deletion.');
+    }
+    if (!currentPassword) {
+      throw new Error('Current password is required to confirm account deletion.');
     }
 
-    await sb.from('shared_links').delete().eq('user_id', userId);
-    await sb.from('album_items').delete().eq('user_id', userId);
-    await sb.from('playlist_items').delete().eq('user_id', userId);
-    await sb.from('albums').delete().eq('user_id', userId);
-    await sb.from('playlists').delete().eq('user_id', userId);
-    await sb.from('files').delete().eq('user_id', userId);
-    await sb.from('folders').delete().eq('user_id', userId);
-    await sb.auth.signOut();
+    const { data: sessionRes } = await sb.auth.getSession();
+    const token = sessionRes.session?.access_token;
+    if (!token) {
+      throw new Error('Authenticated user session is required.');
+    }
+
+    const res = await fetch('/api/account', {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        userId: ownerId,
+        confirmation: confirmation.trim(),
+        password: currentPassword,
+      }),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      deleted?: boolean;
+      error?: string;
+    };
+    if (!res.ok || !body.deleted) {
+      throw new Error(
+        sanitizeSupabaseError(body.error, 'Unable to delete account safely. Please try again.')
+      );
+    }
+
+    try {
+      window.localStorage.removeItem(`kadam_language_v1_${ownerId}`);
+      window.localStorage.removeItem(`kadam_devices_v1_${ownerId}`);
+    } catch {
+      // ignore
+    }
+
+    await sb.auth.signOut().catch(() => {});
   }
 
   private async cleanupAvatarObject(
@@ -948,8 +1464,9 @@ class CloudClient {
   ): Promise<{ removed: boolean; error?: string }> {
     const cfg = await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
 
-    const validation = validateAvatarObjectPath(userId, targetPath);
+    const validation = validateAvatarObjectPath(ownerId, targetPath);
     if (!validation.valid) {
       return { removed: false, error: validation.reason };
     }
@@ -958,18 +1475,20 @@ class CloudClient {
     const { data: currentCheck, error: profErr } = await sb
       .from('profiles')
       .select('avatar_path')
-      .eq('id', userId)
+      .eq('id', ownerId)
       .maybeSingle();
     if (profErr) {
-      return { removed: false, error: profErr.message };
+      return {
+        removed: false,
+        error: sanitizeSupabaseError(profErr, 'Unable to verify active avatar.'),
+      };
     }
 
-    const currentClean = currentCheck?.avatar_path
-      ? currentCheck.avatar_path
-          .trim()
-          .replace(/^\/+/, '')
-          .replace(new RegExp(`^${cfg.storageBucket}/`), '')
-      : null;
+    const currentClean = this.sanitizeOwnedAvatarPath(
+      ownerId,
+      currentCheck?.avatar_path,
+      cfg.storageBucket
+    );
     if (currentClean === validPath) {
       return { removed: false, error: 'Cannot remove the currently active avatar.' };
     }
@@ -977,11 +1496,14 @@ class CloudClient {
     const { data: matchedFiles, error: filesErr } = await sb
       .from('files')
       .select('id')
-      .eq('user_id', userId)
+      .eq('user_id', ownerId)
       .eq('storage_path', validPath)
       .limit(1);
     if (filesErr) {
-      return { removed: false, error: filesErr.message };
+      return {
+        removed: false,
+        error: sanitizeSupabaseError(filesErr, 'Unable to check existing files.'),
+      };
     }
     if (Array.isArray(matchedFiles) && matchedFiles.length > 0) {
       return { removed: false, error: 'Cannot delete a cloud drive file via avatar cleanup.' };
@@ -999,7 +1521,7 @@ class CloudClient {
     if (!token) {
       return {
         removed: false,
-        error: rmErr?.message || 'Unable to authenticate previous avatar cleanup.',
+        error: sanitizeSupabaseError(rmErr, 'Unable to authenticate previous avatar cleanup.'),
       };
     }
 
@@ -1021,15 +1543,18 @@ class CloudClient {
       }
       return {
         removed: false,
-        error: body.error || rmErr?.message || `Previous avatar cleanup failed (${res.status}).`,
+        error: sanitizeSupabaseError(
+          body.error || rmErr,
+          `Previous avatar cleanup failed (${res.status}).`
+        ),
       };
     } catch (err) {
       return {
         removed: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : rmErr?.message || 'Previous avatar cleanup request failed.',
+        error: sanitizeSupabaseError(
+          err instanceof Error ? err.message : rmErr,
+          'Previous avatar cleanup request failed.'
+        ),
       };
     }
   }
@@ -1037,6 +1562,7 @@ class CloudClient {
   async uploadAvatar(userId: string, file: File): Promise<UserProfile> {
     const cfg = await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
     if (!file.type.startsWith('image/')) {
       throw new Error('Please choose a valid image file.');
     }
@@ -1047,18 +1573,18 @@ class CloudClient {
     const { data: existingProfile } = await sb
       .from('profiles')
       .select('avatar_path')
-      .eq('id', userId)
+      .eq('id', ownerId)
       .maybeSingle();
-    const oldAvatarPath = existingProfile?.avatar_path
-      ? existingProfile.avatar_path
-          .trim()
-          .replace(/^\/+/, '')
-          .replace(new RegExp(`^${cfg.storageBucket}/`), '')
-      : null;
+    const oldAvatarPath = this.sanitizeOwnedAvatarPath(
+      ownerId,
+      existingProfile?.avatar_path,
+      cfg.storageBucket
+    );
 
-    const safeName = file.name.replace(/[^\w.\-]/g, '_') || 'avatar.png';
+    const safeName =
+      file.name.replace(/[^\w.\-]/g, '_').replace(/\.\.+/g, '_') || 'avatar.png';
     const contentType = file.type || 'image/png';
-    let storagePath = `${userId}/avatars/${Date.now()}-${safeName}`;
+    let storagePath = `${ownerId}/avatars/${Date.now()}-${safeName}`;
     let fallbackSignedUrl: string | null = null;
 
     const { error: uploadErr } = await sb.storage
@@ -1068,7 +1594,7 @@ class CloudClient {
     if (uploadErr) {
       const { data: sessionRes } = await sb.auth.getSession();
       const token = sessionRes.session?.access_token;
-      if (!token) throw new Error(uploadErr.message);
+      if (!token) throw new Error(sanitizeSupabaseError(uploadErr, 'Avatar upload failed.'));
 
       const base64 = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -1095,21 +1621,30 @@ class CloudClient {
         error?: string;
       };
       if (!res.ok || !body.storagePath) {
-        throw new Error(body.error || uploadErr.message);
+        throw new Error(sanitizeSupabaseError(body.error || uploadErr, 'Avatar upload failed.'));
       }
-      storagePath = body.storagePath;
+      const validatedServerPath = this.sanitizeOwnedAvatarPath(
+        ownerId,
+        body.storagePath,
+        cfg.storageBucket
+      );
+      if (!validatedServerPath) {
+        throw new Error('Server returned an invalid avatar path.');
+      }
+      storagePath = validatedServerPath;
       fallbackSignedUrl = body.signedUrl || null;
     }
 
     let verifiedSignedUrl: string;
     try {
       verifiedSignedUrl = await this.verifyStorageObjectAndImage(
+        ownerId,
         cfg.storageBucket,
         storagePath,
         fallbackSignedUrl
       );
     } catch (verifyErr) {
-      await this.cleanupAvatarObject(userId, storagePath);
+      await this.cleanupAvatarObject(ownerId, storagePath);
       throw verifyErr instanceof Error
         ? verifyErr
         : new Error('Unable to verify uploaded avatar image.');
@@ -1123,7 +1658,7 @@ class CloudClient {
     const { data: updatedRow, error: updateErr } = await sb
       .from('profiles')
       .update({ avatar_path: storagePath, updated_at: new Date().toISOString() })
-      .eq('id', userId)
+      .eq('id', ownerId)
       .select('*')
       .maybeSingle();
 
@@ -1133,7 +1668,7 @@ class CloudClient {
       const { data: insertedRow, error: insertErr } = await sb
         .from('profiles')
         .insert({
-          id: userId,
+          id: ownerId,
           email: userEmail,
           full_name: userMetaName || userEmail.split('@')[0] || 'User',
           avatar_path: storagePath,
@@ -1142,17 +1677,17 @@ class CloudClient {
         .select('*')
         .maybeSingle();
       if (insertErr) {
-        await this.cleanupAvatarObject(userId, storagePath);
-        throw new Error(insertErr.message);
+        await this.cleanupAvatarObject(ownerId, storagePath);
+        throw new Error(sanitizeSupabaseError(insertErr, 'Unable to save avatar profile.'));
       }
       profileRow = insertedRow;
     } else {
-      await this.cleanupAvatarObject(userId, storagePath);
-      throw new Error(updateErr.message);
+      await this.cleanupAvatarObject(ownerId, storagePath);
+      throw new Error(sanitizeSupabaseError(updateErr, 'Unable to save avatar profile.'));
     }
 
     const updated = await this.fetchSupabaseProfile(
-      userId,
+      ownerId,
       (profileRow?.email as string | undefined) || userEmail,
       (profileRow?.full_name as string | undefined) || userMetaName,
       profileRow?.created_at as string | undefined
@@ -1164,7 +1699,7 @@ class CloudClient {
 
     // Only delete the previous avatar after new upload, verification, and DB update all succeed
     if (oldAvatarPath && oldAvatarPath !== storagePath) {
-      const cleanupRes = await this.cleanupAvatarObject(userId, oldAvatarPath);
+      const cleanupRes = await this.cleanupAvatarObject(ownerId, oldAvatarPath);
       if (!cleanupRes.removed) {
         finalProfile.avatarCleanupWarning =
           cleanupRes.error || 'Previous avatar could not be deleted.';
@@ -1211,8 +1746,8 @@ class CloudClient {
         .order('position', { ascending: true }),
     ]);
 
-    if (foldersRes.error) throw new Error(foldersRes.error.message);
-    if (filesRes.error) throw new Error(filesRes.error.message);
+    if (foldersRes.error) throw new Error(sanitizeSupabaseError(foldersRes.error, 'Unable to load folders.'));
+    if (filesRes.error) throw new Error(sanitizeSupabaseError(filesRes.error, 'Unable to load files.'));
 
     this.recordColumns('folders', foldersRes.data);
     this.recordColumns('files', filesRes.data);
@@ -1270,17 +1805,18 @@ class CloudClient {
   ): Promise<CloudFolder> {
     await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
     const { data, error } = await sb
       .from('folders')
       .insert({
-        user_id: userId,
+        user_id: ownerId,
         parent_id: parentId,
         name,
         icon_variant: iconVariant,
       })
       .select('*')
       .single();
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to create folder.'));
     this.recordColumns('folders', [data]);
     return mapFolderRow(data);
   }
@@ -1292,7 +1828,8 @@ class CloudClient {
       isFavorite: boolean;
       parentId: string | null;
       deletedAt: string | null;
-    }>
+    }>,
+    userId?: string
   ): Promise<void> {
     await this.init();
     const updates: Record<string, unknown> = {};
@@ -1308,7 +1845,7 @@ class CloudClient {
     ) {
       updates.deleted_at = patch.deletedAt;
     }
-    await this.updateRowWithSchemaFallback('folders', id, updates);
+    await this.updateRowWithSchemaFallback('folders', id, updates, undefined, userId);
   }
 
   async trashFolder(folder: CloudFolder): Promise<void> {
@@ -1340,9 +1877,15 @@ class CloudClient {
     if (this.hasTableColumn('folders', meta, 'status', 'hasStatus')) {
       updates.status = 'trashed';
     }
-    await this.updateRowWithSchemaFallback('folders', folder.id, updates, () => ({
-      name: makeTrashedName(folder.name),
-    }));
+    await this.updateRowWithSchemaFallback(
+      'folders',
+      folder.id,
+      updates,
+      () => ({
+        name: makeTrashedName(folder.name),
+      }),
+      folder.userId
+    );
   }
 
   async restoreFolder(folder: CloudFolder, allFolders: CloudFolder[] = []): Promise<void> {
@@ -1381,27 +1924,37 @@ class CloudClient {
     if (this.hasTableColumn('folders', meta, 'status', 'hasStatus')) {
       updates.status = 'active';
     }
-    await this.updateRowWithSchemaFallback('folders', folder.id, updates);
+    await this.updateRowWithSchemaFallback('folders', folder.id, updates, undefined, folder.userId);
   }
 
   async deleteFolderPermanently(
     id: string,
     allFolders: CloudFolder[] = [],
-    allFiles: CloudFile[] = []
+    allFiles: CloudFile[] = [],
+    userId?: string
   ): Promise<void> {
     const cfg = await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
 
     const mergedFoldersMap = new Map<string, CloudFolder>();
     for (const folder of allFolders) {
-      mergedFoldersMap.set(folder.id, folder);
+      if (folder.userId === ownerId) {
+        mergedFoldersMap.set(folder.id, folder);
+      }
     }
-    const { data: dbFolders } = await sb.from('folders').select('id, parent_id');
+    const { data: dbFolders, error: dbFoldersErr } = await sb
+      .from('folders')
+      .select('id, user_id, parent_id')
+      .eq('user_id', ownerId);
+    if (dbFoldersErr) {
+      throw new Error(sanitizeSupabaseError(dbFoldersErr, 'Unable to load folders for deletion.'));
+    }
     for (const row of dbFolders || []) {
       if (!mergedFoldersMap.has(row.id)) {
         mergedFoldersMap.set(row.id, {
           id: row.id,
-          userId: '',
+          userId: row.user_id || ownerId,
           parentId: row.parent_id ?? null,
           name: '',
           isFavorite: false,
@@ -1413,6 +1966,10 @@ class CloudClient {
       }
     }
 
+    if (!mergedFoldersMap.has(id)) {
+      throw new Error('Folder not found or permission denied.');
+    }
+
     const folderIdsToDelete = collectDescendantFolderIds([id], Array.from(mergedFoldersMap.values()));
     const folderIdList = Array.from(folderIdsToDelete);
 
@@ -1420,10 +1977,12 @@ class CloudClient {
     const storagePathSet = new Set<string>();
 
     for (const file of allFiles) {
-      if (file.folderId && folderIdsToDelete.has(file.folderId)) {
+      if (file.userId === ownerId && file.folderId && folderIdsToDelete.has(file.folderId)) {
         fileIdSet.add(file.id);
         const cleanPath = normalizeStoragePath(file.storagePath, cfg.storageBucket);
-        if (cleanPath) storagePathSet.add(cleanPath);
+        if (cleanPath && isOwnedStoragePath(cleanPath, ownerId, cfg.storageBucket)) {
+          storagePathSet.add(cleanPath);
+        }
       }
     }
 
@@ -1431,29 +1990,50 @@ class CloudClient {
       const { data: childFiles, error: childErr } = await sb
         .from('files')
         .select('id, storage_path')
+        .eq('user_id', ownerId)
         .in('folder_id', folderChunk);
-      if (childErr) throw new Error(childErr.message);
+      if (childErr) {
+        throw new Error(sanitizeSupabaseError(childErr, 'Unable to inspect folder files.'));
+      }
       for (const f of childFiles || []) {
         if (f.id) fileIdSet.add(f.id);
         const cleanPath = normalizeStoragePath(f.storage_path || '', cfg.storageBucket);
-        if (cleanPath) storagePathSet.add(cleanPath);
+        if (cleanPath && isOwnedStoragePath(cleanPath, ownerId, cfg.storageBucket)) {
+          storagePathSet.add(cleanPath);
+        }
       }
     }
 
     const storagePaths = Array.from(storagePathSet);
     for (const pathChunk of chunkArray(storagePaths, 100)) {
       const { error: storageErr } = await sb.storage.from(cfg.storageBucket).remove(pathChunk);
-      if (storageErr) throw new Error(storageErr.message);
+      if (storageErr) {
+        throw new Error(sanitizeSupabaseError(storageErr, 'Unable to delete stored files.'));
+      }
     }
 
     const fileIds = Array.from(fileIdSet);
     for (const fileChunk of chunkArray(fileIds, 100)) {
-      const { error: deleteFilesErr } = await sb.from('files').delete().in('id', fileChunk);
-      if (deleteFilesErr) throw new Error(deleteFilesErr.message);
+      const { error: deleteFilesErr } = await sb
+        .from('files')
+        .delete()
+        .eq('user_id', ownerId)
+        .in('id', fileChunk);
+      if (deleteFilesErr) {
+        throw new Error(sanitizeSupabaseError(deleteFilesErr, 'Unable to delete file records.'));
+      }
     }
 
-    const { error } = await sb.from('folders').delete().in('id', folderIdList);
-    if (error) throw new Error(error.message);
+    for (const folderChunk of chunkArray(folderIdList, 100)) {
+      const { error } = await sb
+        .from('folders')
+        .delete()
+        .eq('user_id', ownerId)
+        .in('id', folderChunk);
+      if (error) {
+        throw new Error(sanitizeSupabaseError(error, 'Unable to delete folders.'));
+      }
+    }
   }
 
   async uploadFiles(
@@ -1465,6 +2045,7 @@ class CloudClient {
   ): Promise<CloudFile[]> {
     const cfg = await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
     const created: CloudFile[] = new Array(fileList.length);
     let nextIndex = 0;
     let completedCount = 0;
@@ -1478,18 +2059,21 @@ class CloudClient {
         if (idx >= fileList.length) break;
 
         const file = fileList[idx];
-        const safeName = file.name.replace(/[^\w.\- ()]/g, '_');
-        const storagePath = `${userId}/${crypto.randomUUID()}-${safeName}`;
+        const safeName =
+          file.name.replace(/[^\w.\- ()]/g, '_').replace(/\.\.+/g, '_') || 'file';
+        const storagePath = `${ownerId}/${crypto.randomUUID()}-${safeName}`;
         const { error: uploadErr } = await sb.storage
           .from(cfg.storageBucket)
           .upload(storagePath, file, { contentType: file.type || 'application/octet-stream' });
-        if (uploadErr) throw new Error(uploadErr.message);
+        if (uploadErr) {
+          throw new Error(sanitizeSupabaseError(uploadErr, 'Unable to upload file to storage.'));
+        }
 
         const category = detectFileCategory(file.type || '', file.name);
         const { data, error } = await sb
           .from('files')
           .insert({
-            user_id: userId,
+            user_id: ownerId,
             folder_id: folderId,
             name: file.name,
             storage_path: storagePath,
@@ -1499,7 +2083,11 @@ class CloudClient {
           })
           .select('*')
           .single();
-        if (error) throw new Error(error.message);
+        if (error) {
+          // Clean up orphaned Storage object if metadata insert fails
+          await sb.storage.from(cfg.storageBucket).remove([storagePath]).catch(() => {});
+          throw new Error(sanitizeSupabaseError(error, 'Unable to save uploaded file metadata.'));
+        }
 
         this.recordColumns('files', [data]);
         created[idx] = mapFileRow(data);
@@ -1514,7 +2102,8 @@ class CloudClient {
 
   async updateFile(
     id: string,
-    patch: Partial<{ name: string; isFavorite: boolean; folderId: string | null; deletedAt: string | null }>
+    patch: Partial<{ name: string; isFavorite: boolean; folderId: string | null; deletedAt: string | null }>,
+    userId?: string
   ): Promise<void> {
     await this.init();
     const updates: Record<string, unknown> = {};
@@ -1530,7 +2119,7 @@ class CloudClient {
     ) {
       updates.deleted_at = patch.deletedAt;
     }
-    await this.updateRowWithSchemaFallback('files', id, updates);
+    await this.updateRowWithSchemaFallback('files', id, updates, undefined, userId);
   }
 
   async trashFile(file: CloudFile): Promise<void> {
@@ -1562,9 +2151,15 @@ class CloudClient {
     if (this.hasTableColumn('files', meta, 'status', 'hasStatus')) {
       updates.status = 'trashed';
     }
-    await this.updateRowWithSchemaFallback('files', file.id, updates, () => ({
-      name: makeTrashedName(file.name),
-    }));
+    await this.updateRowWithSchemaFallback(
+      'files',
+      file.id,
+      updates,
+      () => ({
+        name: makeTrashedName(file.name),
+      }),
+      file.userId
+    );
   }
 
   async restoreFile(file: CloudFile, allFolders: CloudFolder[] = []): Promise<void> {
@@ -1603,7 +2198,7 @@ class CloudClient {
     if (this.hasTableColumn('files', meta, 'status', 'hasStatus')) {
       updates.status = 'active';
     }
-    await this.updateRowWithSchemaFallback('files', file.id, updates);
+    await this.updateRowWithSchemaFallback('files', file.id, updates, undefined, file.userId);
   }
 
   async copyFileToFolder(
@@ -1613,16 +2208,20 @@ class CloudClient {
   ): Promise<CloudFile> {
     const cfg = await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
     const cleanSourcePath = normalizeStoragePath(file.storagePath, cfg.storageBucket);
     const displayName = getDisplayFileName(file) || 'file';
-    const safeName = displayName.replace(/[^\w.\- ()]/g, '_');
-    const destPath = `${userId}/${crypto.randomUUID()}-${safeName}`;
+    const safeName = displayName.replace(/[^\w.\- ()]/g, '_').replace(/\.\.+/g, '_') || 'file';
+    const destPath = `${ownerId}/${crypto.randomUUID()}-${safeName}`;
 
     if (cleanSourcePath) {
+      if (!isOwnedStoragePath(cleanSourcePath, ownerId, cfg.storageBucket)) {
+        throw new Error('Permission denied to copy this file.');
+      }
       const { error: copyErr } = await sb.storage
         .from(cfg.storageBucket)
         .copy(cleanSourcePath, destPath);
-      if (copyErr) throw new Error(copyErr.message);
+      if (copyErr) throw new Error(sanitizeSupabaseError(copyErr, 'Unable to copy file.'));
     }
 
     let copyName = displayName;
@@ -1637,7 +2236,7 @@ class CloudClient {
     const { data, error } = await sb
       .from('files')
       .insert({
-        user_id: userId,
+        user_id: ownerId,
         folder_id: targetFolderId,
         name: copyName,
         storage_path: destPath,
@@ -1647,7 +2246,10 @@ class CloudClient {
       })
       .select('*')
       .single();
-    if (error) throw new Error(error.message);
+    if (error) {
+      await sb.storage.from(cfg.storageBucket).remove([destPath]).catch(() => {});
+      throw new Error(sanitizeSupabaseError(error, 'Unable to save copied file record.'));
+    }
     this.recordColumns('files', [data]);
     return mapFileRow(data);
   }
@@ -1690,16 +2292,26 @@ class CloudClient {
     }
   }
 
-  async deleteFilePermanently(file: CloudFile): Promise<void> {
+  async deleteFilePermanently(file: CloudFile, userId?: string): Promise<void> {
     const cfg = await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId || file.userId);
     const cleanPath = normalizeStoragePath(file.storagePath, cfg.storageBucket);
     if (cleanPath) {
+      if (!isOwnedStoragePath(cleanPath, ownerId, cfg.storageBucket)) {
+        throw new Error('Permission denied for this storage object.');
+      }
       const { error: storageErr } = await sb.storage.from(cfg.storageBucket).remove([cleanPath]);
-      if (storageErr) throw new Error(storageErr.message);
+      if (storageErr) {
+        throw new Error(sanitizeSupabaseError(storageErr, 'Unable to delete stored file.'));
+      }
     }
-    const { error } = await sb.from('files').delete().eq('id', file.id);
-    if (error) throw new Error(error.message);
+    const { error } = await sb
+      .from('files')
+      .delete()
+      .eq('id', file.id)
+      .eq('user_id', ownerId);
+    if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to delete file record.'));
   }
 
   async emptyRecycleBin(
@@ -1711,18 +2323,19 @@ class CloudClient {
   ): Promise<void> {
     const cfg = await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
 
     const folderIdsToDelete = collectDescendantFolderIds(
-      trashedFolders.map((f) => f.id),
-      allFolders
+      trashedFolders.filter((f) => f.userId === ownerId).map((f) => f.id),
+      allFolders.filter((f) => f.userId === ownerId)
     );
 
     const fileMap = new Map<string, CloudFile>();
     for (const file of trashedFiles) {
-      fileMap.set(file.id, file);
+      if (file.userId === ownerId) fileMap.set(file.id, file);
     }
     for (const file of allFiles) {
-      if (file.folderId && folderIdsToDelete.has(file.folderId)) {
+      if (file.userId === ownerId && file.folderId && folderIdsToDelete.has(file.folderId)) {
         fileMap.set(file.id, file);
       }
     }
@@ -1732,32 +2345,38 @@ class CloudClient {
     for (const file of fileMap.values()) {
       fileIdsToDelete.push(file.id);
       const cleanPath = normalizeStoragePath(file.storagePath, cfg.storageBucket);
-      if (cleanPath) storagePathSet.add(cleanPath);
+      if (cleanPath && isOwnedStoragePath(cleanPath, ownerId, cfg.storageBucket)) {
+        storagePathSet.add(cleanPath);
+      }
     }
 
     const storagePaths = Array.from(storagePathSet);
     for (const pathChunk of chunkArray(storagePaths, 100)) {
       const { error: storageErr } = await sb.storage.from(cfg.storageBucket).remove(pathChunk);
-      if (storageErr) throw new Error(storageErr.message);
+      if (storageErr) {
+        throw new Error(sanitizeSupabaseError(storageErr, 'Unable to delete stored files.'));
+      }
     }
 
     for (const fileChunk of chunkArray(fileIdsToDelete, 100)) {
       const { error: delFilesErr } = await sb
         .from('files')
         .delete()
-        .eq('user_id', userId)
+        .eq('user_id', ownerId)
         .in('id', fileChunk);
-      if (delFilesErr) throw new Error(delFilesErr.message);
+      if (delFilesErr) {
+        throw new Error(sanitizeSupabaseError(delFilesErr, 'Unable to empty files from bin.'));
+      }
     }
 
     if (this.hasTableColumn('files', undefined, 'deleted_at', undefined, false)) {
       const { error: extraFilesErr } = await sb
         .from('files')
         .delete()
-        .eq('user_id', userId)
+        .eq('user_id', ownerId)
         .not('deleted_at', 'is', null);
       if (extraFilesErr && !this.extractMissingColumnError(extraFilesErr.message || '')) {
-        throw new Error(extraFilesErr.message);
+        throw new Error(sanitizeSupabaseError(extraFilesErr, 'Unable to empty files from bin.'));
       }
     }
 
@@ -1766,19 +2385,21 @@ class CloudClient {
       const { error: delFoldersErr } = await sb
         .from('folders')
         .delete()
-        .eq('user_id', userId)
+        .eq('user_id', ownerId)
         .in('id', folderChunk);
-      if (delFoldersErr) throw new Error(delFoldersErr.message);
+      if (delFoldersErr) {
+        throw new Error(sanitizeSupabaseError(delFoldersErr, 'Unable to empty folders from bin.'));
+      }
     }
 
     if (this.hasTableColumn('folders', undefined, 'deleted_at', undefined, false)) {
       const { error: extraFoldersErr } = await sb
         .from('folders')
         .delete()
-        .eq('user_id', userId)
+        .eq('user_id', ownerId)
         .not('deleted_at', 'is', null);
       if (extraFoldersErr && !this.extractMissingColumnError(extraFoldersErr.message || '')) {
-        throw new Error(extraFoldersErr.message);
+        throw new Error(sanitizeSupabaseError(extraFoldersErr, 'Unable to empty folders from bin.'));
       }
     }
   }
@@ -1786,11 +2407,17 @@ class CloudClient {
   async getFileObjectUrl(file: CloudFile): Promise<string> {
     const cfg = await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(file.userId);
     const cleanPath = normalizeStoragePath(file.storagePath, cfg.storageBucket);
+    if (!cleanPath || !isOwnedStoragePath(cleanPath, ownerId, cfg.storageBucket)) {
+      throw new Error('Permission denied for this file.');
+    }
     const { data, error } = await sb.storage
       .from(cfg.storageBucket)
       .createSignedUrl(cleanPath, 3600);
-    if (error || !data?.signedUrl) throw new Error(error?.message || 'Unable to load file');
+    if (error || !data?.signedUrl) {
+      throw new Error(sanitizeSupabaseError(error, 'Unable to load file.'));
+    }
     return data.signedUrl;
   }
 
@@ -1818,7 +2445,48 @@ class CloudClient {
   ): Promise<SharedLink> {
     const cfg = await this.init();
     const sb = this.getSupabase();
-    const token = generateShareToken();
+    const ownerId = await this.resolveVerifiedUserId(userId);
+
+    if ((target.fileId && target.folderId) || (!target.fileId && !target.folderId)) {
+      throw new Error('Please choose a valid file or folder to share.');
+    }
+
+    let verifiedStoragePath = '';
+    if (target.fileId) {
+      const { data: ownedFile, error: fileCheckErr } = await sb
+        .from('files')
+        .select('id, user_id, storage_path')
+        .eq('id', target.fileId)
+        .eq('user_id', ownerId)
+        .maybeSingle();
+      if (
+        fileCheckErr ||
+        !ownedFile ||
+        String(ownedFile.user_id || '').trim() !== ownerId
+      ) {
+        throw new Error('You do not have permission to share this file.');
+      }
+      verifiedStoragePath =
+        typeof ownedFile.storage_path === 'string' && ownedFile.storage_path.trim()
+          ? ownedFile.storage_path
+          : target.storagePath || '';
+    } else if (target.folderId) {
+      const { data: ownedFolder, error: folderCheckErr } = await sb
+        .from('folders')
+        .select('id, user_id')
+        .eq('id', target.folderId)
+        .eq('user_id', ownerId)
+        .maybeSingle();
+      if (
+        folderCheckErr ||
+        !ownedFolder ||
+        String(ownedFolder.user_id || '').trim() !== ownerId
+      ) {
+        throw new Error('You do not have permission to share this folder.');
+      }
+    }
+
+    const token = generateSecureShareToken();
     const resolvedItemName = (target.itemName || '').trim() || 'Shared item';
     const resolvedItemType = target.itemType || (target.folderId ? 'folder' : 'other');
     const resolvedItemSize = Number.isFinite(target.itemSizeBytes)
@@ -1839,9 +2507,9 @@ class CloudClient {
       target.expiresAt || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
     let resolvedSignedUrl = sharePageUrl;
-    if (target.storagePath) {
+    if (verifiedStoragePath && isOwnedStoragePath(verifiedStoragePath, userId, cfg.storageBucket)) {
       try {
-        const cleanPath = normalizeStoragePath(target.storagePath, cfg.storageBucket);
+        const cleanPath = normalizeStoragePath(verifiedStoragePath, cfg.storageBucket);
         if (cleanPath) {
           const { data: signedData } = await sb.storage
             .from(cfg.storageBucket)
@@ -2065,18 +2733,19 @@ class CloudClient {
         }
       }
 
-      throw new Error(lastMessage);
+      throw new Error(sanitizeSupabaseError(lastMessage, 'Unable to create share link.'));
     }
 
-    throw new Error(lastMessage);
+    throw new Error(sanitizeSupabaseError(lastMessage, 'Unable to create share link.'));
   }
 
   async getFileShareSignedUrl(storagePath: string): Promise<string | null> {
     try {
       const cfg = await this.init();
       const sb = this.getSupabase();
+      const ownerId = await this.resolveVerifiedUserId();
       const cleanPath = normalizeStoragePath(storagePath, cfg.storageBucket);
-      if (!cleanPath) return null;
+      if (!cleanPath || !isOwnedStoragePath(cleanPath, ownerId, cfg.storageBucket)) return null;
       const { data, error } = await sb.storage
         .from(cfg.storageBucket)
         .createSignedUrl(cleanPath, 60 * 60 * 24 * 7);
@@ -2102,138 +2771,30 @@ class CloudClient {
     const cfg = await this.init();
     const sb = this.getSupabase();
 
-    const { data: link, error } = await sb
-      .from('shared_links')
-      .select('*')
-      .eq('token', token)
-      .maybeSingle();
+    const outcome = await resolveShareLinkFromClient({
+      client: sb,
+      token,
+      storageBucket: cfg.storageBucket,
+      hasAdminClient: true,
+      hasUserClient: true,
+      incrementViewCount: false,
+    });
 
-    const linkPublic =
-      link && 'is_public' in link
-        ? link.is_public
-        : link && 'public' in link
-          ? link.public
-          : link && 'is_active' in link
-            ? link.is_active
-            : true;
-
-    if (error || !link || linkPublic === false) {
-      throw new Error('Shared item not found or link is private');
-    }
-    if (link.expires_at && new Date(link.expires_at).getTime() < Date.now()) {
-      throw new Error('This shared link has expired');
+    if (!outcome.ok) {
+      throw new Error(outcome.error);
     }
 
-    const buildSignedUrls = async (storagePath: string, fileName: string) => {
-      const cleanPath = normalizeStoragePath(storagePath || '', cfg.storageBucket);
-      if (!cleanPath) return { viewUrl: null, downloadUrl: null };
-      const [viewRes, downloadRes] = await Promise.all([
-        sb.storage.from(cfg.storageBucket).createSignedUrl(cleanPath, 3600),
-        sb.storage.from(cfg.storageBucket).createSignedUrl(cleanPath, 3600, { download: fileName }),
-      ]);
-      return {
-        viewUrl: viewRes.data?.signedUrl || downloadRes.data?.signedUrl || null,
-        downloadUrl: downloadRes.data?.signedUrl || viewRes.data?.signedUrl || null,
-      };
-    };
-
-    const isFolderChainTrashed = async (startFolderId: string | null | undefined) => {
-      let cursor = startFolderId || null;
-      const visited = new Set<string>();
-      while (cursor && visited.size < 20) {
-        if (visited.has(cursor)) break;
-        visited.add(cursor);
-        const { data: parentFolder } = await sb
-          .from('folders')
-          .select('*')
-          .eq('id', cursor)
-          .maybeSingle();
-        if (!parentFolder) break;
-        if (detectRowTrashMetadata(parentFolder).isTrashed) return true;
-        cursor = parentFolder.parent_id || null;
-      }
-      return false;
-    };
-
-    if (link.file_id) {
-      const { data: file } = await sb
-        .from('files')
-        .select('*')
-        .eq('id', link.file_id)
-        .maybeSingle();
-      if (!file || detectRowTrashMetadata(file).isTrashed) {
-        throw new Error('Shared file no longer exists');
-      }
-      if (file.folder_id && (await isFolderChainTrashed(file.folder_id))) {
-        throw new Error('Shared file no longer exists');
-      }
-
-      const mapped = mapFileRow(file);
-      const displayName = getDisplayFileName(mapped);
-      const { viewUrl, downloadUrl } = await buildSignedUrls(mapped.storagePath, displayName);
-
-      return {
-        kind: 'file',
-        name: displayName,
-        mimeType: mapped.mimeType,
-        sizeBytes: mapped.sizeBytes,
-        category: mapped.category,
-        createdAt: mapped.createdAt,
-        viewUrl,
-        downloadUrl,
-      };
-    }
-
-    if (link.folder_id) {
-      const { data: folder } = await sb
-        .from('folders')
-        .select('*')
-        .eq('id', link.folder_id)
-        .maybeSingle();
-      if (!folder || detectRowTrashMetadata(folder).isTrashed) {
-        throw new Error('Shared folder no longer exists');
-      }
-      if (folder.parent_id && (await isFolderChainTrashed(folder.parent_id))) {
-        throw new Error('Shared folder no longer exists');
-      }
-
-      const { data: files } = await sb.from('files').select('*').eq('folder_id', folder.id);
-      const nonTrashed = (files || []).filter((f) => !detectRowTrashMetadata(f).isTrashed);
-      const activeFolderFiles: PublicShareFileItem[] = await Promise.all(
-        nonTrashed.map(async (raw) => {
-          const mapped = mapFileRow(raw);
-          const displayName = getDisplayFileName(mapped);
-          const { viewUrl, downloadUrl } = await buildSignedUrls(mapped.storagePath, displayName);
-          return {
-            id: mapped.id,
-            name: displayName,
-            mime_type: mapped.mimeType,
-            size_bytes: mapped.sizeBytes,
-            category: mapped.category,
-            created_at: mapped.createdAt,
-            viewUrl,
-            downloadUrl,
-          };
-        })
-      );
-
-      return {
-        kind: 'folder',
-        name: getDisplayFolderName(mapFolderRow(folder)),
-        createdAt: folder.created_at,
-        files: activeFolderFiles,
-      };
-    }
-
-    throw new Error('Shared item not found');
+    return outcome.payload;
   }
 
   async updateShareLink(
     id: string,
-    patch: { isPublic?: boolean; expiresAt?: string | null }
+    patch: { isPublic?: boolean; expiresAt?: string | null },
+    userId?: string
   ): Promise<void> {
     await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
     const updates: Record<string, unknown> = {};
 
     const resolveVisibilityCol = (): string | null => {
@@ -2268,7 +2829,11 @@ class CloudClient {
 
     for (let attempt = 0; attempt < 4; attempt += 1) {
       if (Object.keys(updates).length === 0) return;
-      const { error } = await sb.from('shared_links').update(updates).eq('id', id);
+      const { error } = await sb
+        .from('shared_links')
+        .update(updates)
+        .eq('id', id)
+        .eq('user_id', ownerId);
       if (!error) return;
 
       const missingCol = this.extractMissingColumnError(error.message || '');
@@ -2283,26 +2848,32 @@ class CloudClient {
         }
         continue;
       }
-      throw new Error(error.message);
+      throw new Error(sanitizeSupabaseError(error, 'Unable to update share link.'));
     }
   }
 
-  async deleteShareLink(id: string): Promise<void> {
+  async deleteShareLink(id: string, userId?: string): Promise<void> {
     await this.init();
     const sb = this.getSupabase();
-    const { error } = await sb.from('shared_links').delete().eq('id', id);
-    if (error) throw new Error(error.message);
+    const ownerId = await this.resolveVerifiedUserId(userId);
+    const { error } = await sb
+      .from('shared_links')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', ownerId);
+    if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to revoke share link.'));
   }
 
   async createAlbum(userId: string, name: string, description: string): Promise<Album> {
     await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
     const { data, error } = await sb
       .from('albums')
-      .insert({ user_id: userId, name, description })
+      .insert({ user_id: ownerId, name, description })
       .select('*')
       .single();
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to create album.'));
     return {
       id: data.id,
       userId: data.user_id,
@@ -2315,50 +2886,69 @@ class CloudClient {
     };
   }
 
-  async deleteAlbum(id: string): Promise<void> {
+  async deleteAlbum(id: string, userId?: string): Promise<void> {
     await this.init();
     const sb = this.getSupabase();
-    const { error } = await sb.from('albums').delete().eq('id', id);
-    if (error) throw new Error(error.message);
+    const ownerId = await this.resolveVerifiedUserId(userId);
+    const { error } = await sb
+      .from('albums')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', ownerId);
+    if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to delete album.'));
   }
 
   async addItemToAlbum(userId: string, albumId: string, fileId: string): Promise<void> {
     await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
+
+    const [{ data: ownedAlbum }, { data: ownedFile }] = await Promise.all([
+      sb.from('albums').select('id').eq('id', albumId).eq('user_id', ownerId).maybeSingle(),
+      sb.from('files').select('id').eq('id', fileId).eq('user_id', ownerId).maybeSingle(),
+    ]);
+    if (!ownedAlbum || !ownedFile) {
+      throw new Error('Permission denied for album or file.');
+    }
+
     const { error } = await sb
       .from('album_items')
       .upsert(
-        { user_id: userId, album_id: albumId, file_id: fileId },
+        { user_id: ownerId, album_id: albumId, file_id: fileId },
         { onConflict: 'album_id,file_id' }
       );
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to add item to album.'));
     await sb
       .from('albums')
       .update({ cover_file_id: fileId })
       .eq('id', albumId)
+      .eq('user_id', ownerId)
       .is('cover_file_id', null);
   }
 
-  async removeItemFromAlbum(albumId: string, fileId: string): Promise<void> {
+  async removeItemFromAlbum(albumId: string, fileId: string, userId?: string): Promise<void> {
     await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
     const { error } = await sb
       .from('album_items')
       .delete()
+      .eq('user_id', ownerId)
       .eq('album_id', albumId)
       .eq('file_id', fileId);
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to remove item from album.'));
   }
 
   async createPlaylist(userId: string, name: string, description: string): Promise<Playlist> {
     await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
     const { data, error } = await sb
       .from('playlists')
-      .insert({ user_id: userId, name, description })
+      .insert({ user_id: ownerId, name, description })
       .select('*')
       .single();
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to create playlist.'));
     return {
       id: data.id,
       userId: data.user_id,
@@ -2370,34 +2960,51 @@ class CloudClient {
     };
   }
 
-  async deletePlaylist(id: string): Promise<void> {
+  async deletePlaylist(id: string, userId?: string): Promise<void> {
     await this.init();
     const sb = this.getSupabase();
-    const { error } = await sb.from('playlists').delete().eq('id', id);
-    if (error) throw new Error(error.message);
+    const ownerId = await this.resolveVerifiedUserId(userId);
+    const { error } = await sb
+      .from('playlists')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', ownerId);
+    if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to delete playlist.'));
   }
 
   async addItemToPlaylist(userId: string, playlistId: string, fileId: string): Promise<void> {
     await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
+
+    const [{ data: ownedPlaylist }, { data: ownedFile }] = await Promise.all([
+      sb.from('playlists').select('id').eq('id', playlistId).eq('user_id', ownerId).maybeSingle(),
+      sb.from('files').select('id').eq('id', fileId).eq('user_id', ownerId).maybeSingle(),
+    ]);
+    if (!ownedPlaylist || !ownedFile) {
+      throw new Error('Permission denied for playlist or file.');
+    }
+
     const { error } = await sb
       .from('playlist_items')
       .upsert(
-        { user_id: userId, playlist_id: playlistId, file_id: fileId },
+        { user_id: ownerId, playlist_id: playlistId, file_id: fileId },
         { onConflict: 'playlist_id,file_id' }
       );
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to add item to playlist.'));
   }
 
-  async removeItemFromPlaylist(playlistId: string, fileId: string): Promise<void> {
+  async removeItemFromPlaylist(playlistId: string, fileId: string, userId?: string): Promise<void> {
     await this.init();
     const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
     const { error } = await sb
       .from('playlist_items')
       .delete()
+      .eq('user_id', ownerId)
       .eq('playlist_id', playlistId)
       .eq('file_id', fileId);
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to remove item from playlist.'));
   }
 
   async createDevicePairing(): Promise<{

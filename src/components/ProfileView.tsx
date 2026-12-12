@@ -17,6 +17,11 @@ import {
 import { UserProfile } from '../types/cloud';
 import { formatBytes, formatDateTime } from '../lib/format';
 import { cloudClient } from '../lib/cloudClient';
+import {
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_POLICY_HINT,
+  validateStrongPassword,
+} from '../lib/passwordPolicy';
 import { UserAvatar } from './UserAvatar';
 import { MobileBottomSheet } from './MobileBottomSheet';
 
@@ -58,6 +63,7 @@ export function ProfileView({
   const [reloading, setReloading] = useState(false);
 
   // Change password states
+  const [currentPasswordForPw, setCurrentPasswordForPw] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNewPw, setShowNewPw] = useState(false);
@@ -67,6 +73,7 @@ export function ProfileView({
   const [pwErr, setPwErr] = useState<string | null>(null);
 
   // Change email states
+  const [currentPasswordForEmail, setCurrentPasswordForEmail] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailMsg, setEmailMsg] = useState<string | null>(null);
@@ -74,6 +81,7 @@ export function ProfileView({
 
   // Delete account states
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deleteErr, setDeleteErr] = useState<string | null>(null);
 
@@ -126,8 +134,13 @@ export function ProfileView({
     e.preventDefault();
     setPwErr(null);
     setPwMsg(null);
-    if (newPassword.length < 6) {
-      setPwErr('Password must be at least 6 characters.');
+    if (!currentPasswordForPw) {
+      setPwErr('Current password is required.');
+      return;
+    }
+    const pwCheck = validateStrongPassword(newPassword, { email: profile.email });
+    if (!pwCheck.valid) {
+      setPwErr(pwCheck.reason || PASSWORD_POLICY_HINT);
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -136,7 +149,8 @@ export function ProfileView({
     }
     setPwLoading(true);
     try {
-      await cloudClient.updatePassword(newPassword);
+      await cloudClient.updatePassword(newPassword, currentPasswordForPw);
+      setCurrentPasswordForPw('');
       setNewPassword('');
       setConfirmPassword('');
       setPwMsg('Password updated successfully.');
@@ -150,11 +164,16 @@ export function ProfileView({
   const handleEmailSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!newEmail.trim()) return;
+    if (!currentPasswordForEmail) {
+      setEmailErr('Current password is required to change your email address.');
+      return;
+    }
     setEmailErr(null);
     setEmailMsg(null);
     setEmailLoading(true);
     try {
-      await cloudClient.updateEmail(newEmail.trim());
+      await cloudClient.updateEmail(newEmail.trim(), currentPasswordForEmail);
+      setCurrentPasswordForEmail('');
       setNewEmail('');
       setEmailMsg('Confirmation email sent to your new email address.');
     } catch (err) {
@@ -169,10 +188,14 @@ export function ProfileView({
       setDeleteErr('Type DELETE to confirm account deletion.');
       return;
     }
+    if (!deletePassword) {
+      setDeleteErr('Enter your current password to confirm account deletion.');
+      return;
+    }
     setDeletingAccount(true);
     setDeleteErr(null);
     try {
-      await cloudClient.deleteOwnAccountData(profile.id);
+      await cloudClient.deleteOwnAccountData(profile.id, deleteConfirmText, deletePassword);
       await onSignOut?.();
     } catch (err) {
       setDeleteErr(err instanceof Error ? err.message : 'Unable to delete account data');
@@ -346,6 +369,7 @@ export function ProfileView({
                 type="button"
                 onClick={() => {
                   setDeleteConfirmText('');
+                  setDeletePassword('');
                   setDeleteErr(null);
                   setMobileSubView('delete');
                 }}
@@ -444,12 +468,26 @@ export function ProfileView({
             )}
 
             <div>
+              <label className="block text-[14px] font-medium text-white mb-2">
+                Current password
+              </label>
+              <input
+                type="password"
+                required
+                value={currentPasswordForPw}
+                onChange={(e) => setCurrentPasswordForPw(e.target.value)}
+                placeholder="Enter your current password"
+                className="w-full h-[48px] px-3.5 bg-[#161616] border border-[#323232] focus:border-white rounded-[8px] text-[15px] text-white outline-none"
+              />
+            </div>
+
+            <div>
               <label className="block text-[14px] font-medium text-white mb-2">New password</label>
               <div className="relative">
                 <input
                   type={showNewPw ? 'text' : 'password'}
                   required
-                  minLength={6}
+                  minLength={PASSWORD_MIN_LENGTH}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   className="w-full h-[48px] px-3.5 pr-11 bg-[#161616] border border-[#323232] focus:border-white rounded-[8px] text-[15px] text-white outline-none"
@@ -463,6 +501,7 @@ export function ProfileView({
                   {showNewPw ? <EyeOff size={19} /> : <Eye size={19} />}
                 </button>
               </div>
+              <p className="mt-1.5 text-[12px] text-[#9A9A9A]">{PASSWORD_POLICY_HINT}</p>
             </div>
 
             <div>
@@ -473,7 +512,7 @@ export function ProfileView({
                 <input
                   type={showConfirmPw ? 'text' : 'password'}
                   required
-                  minLength={6}
+                  minLength={PASSWORD_MIN_LENGTH}
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   className="w-full h-[48px] px-3.5 pr-11 bg-[#161616] border border-[#323232] focus:border-white rounded-[8px] text-[15px] text-white outline-none"
@@ -551,9 +590,23 @@ export function ProfileView({
               />
             </div>
 
+            <div>
+              <label className="block text-[14px] font-medium text-white mb-2">
+                Current password
+              </label>
+              <input
+                type="password"
+                required
+                value={currentPasswordForEmail}
+                onChange={(e) => setCurrentPasswordForEmail(e.target.value)}
+                placeholder="Verify your current password"
+                className="w-full h-[48px] px-3.5 bg-[#161616] border border-[#323232] focus:border-white rounded-[8px] text-[15px] text-white outline-none"
+              />
+            </div>
+
             <button
               type="submit"
-              disabled={emailLoading || !newEmail.trim()}
+              disabled={emailLoading || !newEmail.trim() || !currentPasswordForEmail}
               className="mt-2 w-full h-[46px] rounded-[8px] bg-white active:bg-[#E5E5E5] disabled:opacity-50 text-[#141414] text-[15px] font-semibold"
             >
               {emailLoading ? 'Sending...' : 'Change email address'}
@@ -582,11 +635,11 @@ export function ProfileView({
             <h2 className="text-[15.5px] font-bold text-white pt-1">What happens next:</h2>
             <ul className="space-y-3 text-[14px] text-[#B3B3B3] leading-relaxed list-disc pl-5">
               <li>
-                All files, folders, albums, playlists, and shared links will be permanently cleared
-                from your Kadam Cloud workspace.
+                All files, folders, albums, playlists, and shared links will be permanently removed
+                from your Kadam Cloud workspace and account.
               </li>
-              <li>Your profile picture and stored preferences will be removed.</li>
-              <li>Type DELETE below to confirm and sign out immediately.</li>
+              <li>Your profile picture, contacts, notes, and stored preferences will be deleted.</li>
+              <li>Verify your current password and type DELETE below to confirm.</li>
             </ul>
 
             {deleteErr && (
@@ -594,6 +647,14 @@ export function ProfileView({
                 {deleteErr}
               </div>
             )}
+
+            <input
+              type="password"
+              value={deletePassword}
+              onChange={(e) => setDeletePassword(e.target.value)}
+              placeholder="Current password"
+              className="w-full h-[46px] px-3.5 bg-[#161616] border border-[#323232] focus:border-[#EF4444] rounded-[8px] text-[14.5px] text-white outline-none"
+            />
 
             <input
               type="text"
@@ -607,7 +668,9 @@ export function ProfileView({
               <button
                 type="button"
                 disabled={
-                  deletingAccount || deleteConfirmText.trim().toUpperCase() !== 'DELETE'
+                  deletingAccount ||
+                  !deletePassword ||
+                  deleteConfirmText.trim().toUpperCase() !== 'DELETE'
                 }
                 onClick={handleDeleteAccount}
                 className="w-full h-[46px] rounded-[8px] bg-white active:bg-[#E5E5E5] disabled:opacity-45 text-[#141414] text-[15px] font-semibold"

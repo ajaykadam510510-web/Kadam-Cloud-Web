@@ -1,15 +1,14 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
-import crypto from 'crypto';
 import dotenv from 'dotenv';
 import path from 'path';
 import { createClient } from '@supabase/supabase-js';
 import { createServer as createViteServer } from 'vite';
 import { validateAvatarObjectPath } from './src/lib/avatarPath.ts';
-import {
-  detectRowTrashMetadata,
-  extractOriginalFileName,
-  normalizeStoragePath,
-} from './src/lib/trashUtils.ts';
+import { resolveShareLinkFromClient } from './src/lib/shareResolution.ts';
+import { executeAccountDeletion } from './src/lib/accountDeletion.ts';
+import { DevicePairingStore, PAIRING_TTL_MS } from './src/lib/devicePairing.ts';
+import { isMissingTableOrColumnError, sanitizeSupabaseError } from './src/lib/errorSanitizer.ts';
+import { createRateLimiter, extractClientIp } from './src/lib/rateLimit.ts';
 
 dotenv.config();
 
@@ -43,6 +42,56 @@ function getJwtRole(token: string): string | null {
   } catch {
     return null;
   }
+}
+
+function decodeJwtIssuedAt(token: string): number | null {
+  try {
+    if (!token.includes('.')) return null;
+    const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+    return typeof payload.iat === 'number' ? payload.iat : null;
+  } catch {
+    return null;
+  }
+}
+
+function detectImageSignature(buffer: Buffer): string | null {
+  if (buffer.length < 12) return null;
+  // JPEG
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // PNG
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // GIF87a / GIF89a
+  if (
+    buffer[0] === 0x47 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x38 &&
+    (buffer[4] === 0x37 || buffer[4] === 0x39) &&
+    buffer[5] === 0x61
+  ) {
+    return 'image/gif';
+  }
+  // RIFF....WEBP
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
 }
 
 function getProjectRef(url: string): string {
@@ -124,7 +173,9 @@ async function requireSupabaseAuth(req: AuthedRequest, res: Response, next: Next
   try {
     const { data, error } = await supabasePublic.auth.getUser(token);
     if (error || !data.user) {
-      return res.status(401).json({ error: error?.message || 'Invalid or expired Supabase session.' });
+      return res.status(401).json({
+        error: sanitizeSupabaseError(error, 'Invalid or expired Supabase session.'),
+      });
     }
     req.authUser = {
       id: data.user.id,
@@ -134,45 +185,57 @@ async function requireSupabaseAuth(req: AuthedRequest, res: Response, next: Next
     next();
   } catch (err) {
     return res.status(401).json({
-      error: err instanceof Error ? err.message : 'Unable to verify session token.',
+      error: sanitizeSupabaseError(err, 'Unable to verify session token.'),
     });
   }
 }
 
-interface PairingChallenge {
-  code: string;
-  token: string;
-  userId: string;
-  createdAt: number;
-  expiresAt: number;
-  consumed: boolean;
-  pairedDevice: Record<string, unknown> | null;
-}
+const pairingStore = new DevicePairingStore();
 
-const PAIRING_TTL_MS = 10 * 60 * 1000;
-const PAIRING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const pairingChallenges = new Map<string, PairingChallenge>();
+const shareRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 60,
+  keyPrefix: 'share-resolve',
+});
 
-function pruneExpiredPairings() {
-  const now = Date.now();
-  for (const [code, entry] of pairingChallenges.entries()) {
-    // Keep consumed challenges for 5 minutes so the waiting Web modal can observe 'paired' status
-    if ((!entry.consumed && now > entry.expiresAt) || now > entry.expiresAt + 5 * 60 * 1000) {
-      pairingChallenges.delete(code);
-    }
-  }
-}
+const pairingCreateLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 20,
+  keyPrefix: 'pairing-create',
+  keyGenerator: (req) => (req as AuthedRequest).authUser?.id || extractClientIp(req),
+});
 
-function generatePairingCode(): string {
-  let raw = '';
-  for (let i = 0; i < 8; i += 1) {
-    raw += PAIRING_ALPHABET[crypto.randomInt(0, PAIRING_ALPHABET.length)];
-  }
-  return `${raw.slice(0, 4)}-${raw.slice(4)}`;
-}
+const pairingStatusLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 120,
+  keyPrefix: 'pairing-status',
+  keyGenerator: (req) => (req as AuthedRequest).authUser?.id || extractClientIp(req),
+});
+
+const pairingConfirmLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 15,
+  keyPrefix: 'pairing-confirm',
+  keyGenerator: (req) => (req as AuthedRequest).authUser?.id || extractClientIp(req),
+});
+
+const avatarRateLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 30,
+  keyPrefix: 'avatar',
+  keyGenerator: (req) => (req as AuthedRequest).authUser?.id || extractClientIp(req),
+});
+
+const accountDeleteLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 5,
+  keyPrefix: 'account-delete',
+  keyGenerator: (req) => (req as AuthedRequest).authUser?.id || extractClientIp(req),
+});
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
 
   // Public runtime configuration (never exposes SUPABASE_SERVICE_ROLE_KEY)
@@ -205,7 +268,7 @@ async function startServer() {
   });
 
   // Protected avatar signed-URL resolver (falls back to admin signer if storage SELECT RLS is missing)
-  app.get('/api/avatar-url', requireSupabaseAuth, async (req: AuthedRequest, res) => {
+  app.get('/api/avatar-url', requireSupabaseAuth, avatarRateLimiter, async (req: AuthedRequest, res) => {
     const uid = req.authUser?.id;
     const validation = validateAvatarObjectPath(uid || '', req.query.path);
     if (!uid || !validation.valid) {
@@ -219,15 +282,17 @@ async function startServer() {
       .from(STORAGE_BUCKET)
       .createSignedUrl(validation.path, 3600);
     if (error || !data?.signedUrl) {
-      return res.status(404).json({ error: error?.message || 'Unable to sign avatar URL.' });
+      return res.status(404).json({
+        error: sanitizeSupabaseError(error, 'Unable to sign avatar URL.'),
+      });
     }
     return res.json({ signedUrl: data.signedUrl });
   });
 
   // Protected avatar upload fallback when client Storage RLS blocks direct browser uploads
-  app.post('/api/avatar/upload', requireSupabaseAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/avatar/upload', requireSupabaseAuth, avatarRateLimiter, async (req: AuthedRequest, res) => {
     const uid = req.authUser?.id;
-    const { fileName, mimeType, base64 } = (req.body || {}) as {
+    const { fileName, base64 } = (req.body || {}) as {
       fileName?: string;
       mimeType?: string;
       base64?: string;
@@ -235,9 +300,6 @@ async function startServer() {
     if (!uid || typeof fileName !== 'string' || typeof base64 !== 'string' || !base64) {
       return res.status(400).json({ error: 'Invalid avatar payload.' });
     }
-    const allowedMime = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
-    const safeMime =
-      typeof mimeType === 'string' && allowedMime.includes(mimeType) ? mimeType : 'image/png';
     if (!supabaseAdmin) {
       return res.status(503).json({ error: 'Server avatar upload is unavailable.' });
     }
@@ -247,13 +309,21 @@ async function startServer() {
       return res.status(400).json({ error: 'Avatar image must be under 6 MB.' });
     }
 
-    const safeName = fileName.replace(/[^\w.\-]/g, '_') || 'avatar.png';
+    const detectedMime = detectImageSignature(buffer);
+    if (!detectedMime) {
+      return res.status(400).json({ error: 'Only JPEG, PNG, WEBP, or GIF images are allowed.' });
+    }
+
+    const safeName =
+      fileName.replace(/[^\w.\-]/g, '_').replace(/\.\.+/g, '_') || 'avatar.png';
     const storagePath = `${uid}/avatars/${Date.now()}-${safeName}`;
     const { error: uploadErr } = await supabaseAdmin.storage
       .from(STORAGE_BUCKET)
-      .upload(storagePath, buffer, { contentType: safeMime, upsert: false });
+      .upload(storagePath, buffer, { contentType: detectedMime, upsert: false });
     if (uploadErr) {
-      return res.status(500).json({ error: uploadErr.message });
+      return res.status(500).json({
+        error: sanitizeSupabaseError(uploadErr, 'Unable to upload avatar image.'),
+      });
     }
 
     const { data: signed } = await supabaseAdmin.storage
@@ -267,7 +337,7 @@ async function startServer() {
   });
 
   // Protected cleanup for replaced avatar files after DB update succeeds
-  app.post('/api/avatar/cleanup', requireSupabaseAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/avatar/cleanup', requireSupabaseAuth, avatarRateLimiter, async (req: AuthedRequest, res) => {
     const uid = req.authUser?.id;
     if (!uid) {
       return res.status(401).json({ error: 'Authenticated user session is required.', removed: false });
@@ -303,15 +373,22 @@ async function startServer() {
       .eq('id', uid)
       .maybeSingle();
     if (profErr) {
-      return res.status(500).json({ error: profErr.message, removed: false });
+      return res.status(500).json({
+        error: sanitizeSupabaseError(profErr, 'Unable to inspect profile avatar.'),
+        removed: false,
+      });
     }
 
-    const currentAvatarPath = prof?.avatar_path
+    const rawCurrentAvatar = typeof prof?.avatar_path === 'string'
       ? prof.avatar_path
           .trim()
           .replace(/^\/+/, '')
           .replace(new RegExp(`^${STORAGE_BUCKET}/`), '')
+      : '';
+    const currentValidation = rawCurrentAvatar
+      ? validateAvatarObjectPath(uid, rawCurrentAvatar)
       : null;
+    const currentAvatarPath = currentValidation?.valid ? currentValidation.path : null;
     if (currentAvatarPath === validPath) {
       return res.status(409).json({
         error: 'Cannot remove the currently active avatar.',
@@ -327,7 +404,10 @@ async function startServer() {
       .eq('storage_path', validPath)
       .limit(1);
     if (filesErr) {
-      return res.status(500).json({ error: filesErr.message, removed: false });
+      return res.status(500).json({
+        error: sanitizeSupabaseError(filesErr, 'Unable to verify file references.'),
+        removed: false,
+      });
     }
     if (Array.isArray(matchedFiles) && matchedFiles.length > 0) {
       return res.status(403).json({
@@ -340,7 +420,10 @@ async function startServer() {
       .from(STORAGE_BUCKET)
       .remove([validPath]);
     if (removeErr) {
-      return res.status(500).json({ error: removeErr.message, removed: false });
+      return res.status(500).json({
+        error: sanitizeSupabaseError(removeErr, 'Unable to remove replaced avatar.'),
+        removed: false,
+      });
     }
     if (!Array.isArray(removedObjects) || removedObjects.length === 0) {
       return res.status(404).json({
@@ -353,7 +436,7 @@ async function startServer() {
   });
 
   // Public Share Link Resolution via server-side Supabase client (admin preferred, user/anon fallback)
-  app.get('/api/share/:token', async (req, res) => {
+  app.get('/api/share/:token', shareRateLimiter, async (req, res) => {
     const token = String(req.params.token || '').trim();
     if (!token) return res.status(400).json({ error: 'Missing share token' });
 
@@ -379,217 +462,99 @@ async function startServer() {
       });
     }
 
-    const { data: link, error } = await client
-      .from('shared_links')
-      .select('*')
-      .eq('token', token)
-      .maybeSingle();
+    const outcome = await resolveShareLinkFromClient({
+      client,
+      token,
+      storageBucket: STORAGE_BUCKET,
+      hasAdminClient: Boolean(supabaseAdmin),
+      hasUserClient: Boolean(userClient),
+      incrementViewCount: true,
+    });
 
-    if (error && !supabaseAdmin) {
-      return res.status(503).json({
-        error:
-          'Public share links require SUPABASE_SERVICE_ROLE_KEY on the server, or sign in as the owner to open this link.',
-      });
+    if (!outcome.ok) {
+      return res.status(outcome.status).json({ error: outcome.error });
     }
 
-    if (!link && !supabaseAdmin && !userClient) {
-      return res.status(503).json({
-        error:
-          'Public share links require SUPABASE_SERVICE_ROLE_KEY on the server, or sign in to open this link.',
-      });
-    }
+    return res.json(outcome.payload);
+  });
 
-    const linkPublic =
-      link && 'is_public' in link
-        ? link.is_public
-        : link && 'public' in link
-          ? link.public
-          : link && 'is_active' in link
-            ? link.is_active
-            : true;
-
-    if (error || !link || linkPublic === false) {
-      return res.status(404).json({ error: 'Shared item not found or link is private' });
-    }
-    if (link.expires_at && new Date(link.expires_at).getTime() < Date.now()) {
-      return res.status(410).json({ error: 'This shared link has expired' });
-    }
-
-    if ('view_count' in link) {
-      try {
-        await client
-          .from('shared_links')
-          .update({ view_count: (Number(link.view_count) || 0) + 1 })
-          .eq('id', link.id);
-      } catch {
-        // Non-fatal if caller only has read access
-      }
-    }
-
-    const buildSignedUrls = async (storagePath: string, fileName: string) => {
-      const cleanStoragePath = normalizeStoragePath(storagePath || '', STORAGE_BUCKET);
-      if (!cleanStoragePath) {
-        return { viewUrl: null as string | null, downloadUrl: null as string | null };
-      }
-
-      const [viewRes, downloadRes] = await Promise.all([
-        client.storage.from(STORAGE_BUCKET).createSignedUrl(cleanStoragePath, 3600),
-        client.storage
-          .from(STORAGE_BUCKET)
-          .createSignedUrl(cleanStoragePath, 3600, { download: fileName }),
-      ]);
-
-      return {
-        viewUrl: viewRes.data?.signedUrl || downloadRes.data?.signedUrl || null,
-        downloadUrl: downloadRes.data?.signedUrl || viewRes.data?.signedUrl || null,
-      };
+  // Authenticated permanent account deletion (requires recent password re-auth + explicit confirmation)
+  app.delete('/api/account', requireSupabaseAuth, accountDeleteLimiter, async (req: AuthedRequest, res) => {
+    const uid = req.authUser?.id || '';
+    const email = req.authUser?.email || '';
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      userId?: unknown;
+      confirmation?: unknown;
+      password?: unknown;
     };
 
-    const isFolderChainTrashed = async (startFolderId: string | null | undefined) => {
-      let cursor = startFolderId || null;
-      const visited = new Set<string>();
-      while (cursor && visited.size < 20) {
-        if (visited.has(cursor)) break;
-        visited.add(cursor);
-        const { data: parentFolder } = await client
-          .from('folders')
-          .select('*')
-          .eq('id', cursor)
-          .maybeSingle();
-        if (!parentFolder) break;
-        if (detectRowTrashMetadata(parentFolder).isTrashed) return true;
-        cursor = parentFolder.parent_id || null;
-      }
-      return false;
-    };
-
-    if (link.file_id) {
-      const { data: file } = await client
-        .from('files')
-        .select('*')
-        .eq('id', link.file_id)
-        .maybeSingle();
-      if (!file || detectRowTrashMetadata(file).isTrashed) {
-        return res.status(404).json({ error: 'Shared file no longer exists' });
-      }
-      if (file.folder_id && (await isFolderChainTrashed(file.folder_id))) {
-        return res.status(404).json({ error: 'Shared file no longer exists' });
-      }
-
-      const displayName = extractOriginalFileName(file.name, file.original_name);
-      const { viewUrl, downloadUrl } = await buildSignedUrls(file.storage_path || '', displayName);
-
-      return res.json({
-        kind: 'file',
-        name: displayName,
-        mimeType: file.mime_type,
-        sizeBytes: Number(file.size_bytes || 0),
-        category: file.category,
-        createdAt: file.created_at,
-        viewUrl,
-        downloadUrl,
-      });
-    }
-
-    if (link.folder_id) {
-      const { data: folder } = await client
-        .from('folders')
-        .select('*')
-        .eq('id', link.folder_id)
-        .maybeSingle();
-      if (!folder || detectRowTrashMetadata(folder).isTrashed) {
-        return res.status(404).json({ error: 'Shared folder no longer exists' });
-      }
-      if (folder.parent_id && (await isFolderChainTrashed(folder.parent_id))) {
-        return res.status(404).json({ error: 'Shared folder no longer exists' });
-      }
-
-      const { data: files } = await client
-        .from('files')
-        .select('*')
-        .eq('folder_id', folder.id);
-
-      const nonTrashed = (files || []).filter((f) => !detectRowTrashMetadata(f).isTrashed);
-      const activeFolderFiles = await Promise.all(
-        nonTrashed.map(async (f) => {
-          const displayName = extractOriginalFileName(f.name, f.original_name);
-          const { viewUrl, downloadUrl } = await buildSignedUrls(
-            f.storage_path || '',
-            displayName
-          );
+    const result = await executeAccountDeletion({
+      uid,
+      email,
+      bodyUserId: body.userId,
+      confirmation: body.confirmation,
+      password: body.password,
+      tokenIssuedAtSec: decodeJwtIssuedAt(req.accessToken || ''),
+      recentAuthMaxAgeSeconds: 900,
+      storageBucket: STORAGE_BUCKET,
+      adminClient: supabaseAdmin,
+      verifyPassword: async (verifyEmail, verifyPassword) => {
+        if (!isSupabaseConfigured) {
+          return { ok: false, error: 'Authentication service is unavailable.' };
+        }
+        const ephemeral = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+          auth: { autoRefreshToken: false, persistSession: false },
+        });
+        const { data, error } = await ephemeral.auth.signInWithPassword({
+          email: verifyEmail,
+          password: verifyPassword,
+        });
+        if (error || !data.user) {
           return {
-            id: f.id,
-            name: displayName,
-            mime_type: f.mime_type,
-            size_bytes: Number(f.size_bytes || 0),
-            category: f.category,
-            created_at: f.created_at,
-            viewUrl,
-            downloadUrl,
+            ok: false,
+            error: sanitizeSupabaseError(error, 'Invalid password.'),
           };
-        })
-      );
+        }
+        return { ok: true, userId: data.user.id };
+      },
+    });
 
-      return res.json({
-        kind: 'folder',
-        name: extractOriginalFileName(folder.name, folder.original_name),
-        createdAt: folder.created_at,
-        files: activeFolderFiles,
+    if (!result.ok) {
+      return res.status(result.status).json({
+        deleted: false,
+        error: result.error,
       });
     }
 
-    return res.status(404).json({ error: 'Shared item not found' });
+    return res.json({
+      deleted: true,
+      removedStorageObjects: result.removedStorageObjects,
+    });
   });
 
   // Temporary, single-use Android device pairing challenge (strictly owned by authenticated user)
-  app.post('/api/devices/pairing/create', requireSupabaseAuth, (req: AuthedRequest, res) => {
+  app.post('/api/devices/pairing/create', requireSupabaseAuth, pairingCreateLimiter, (req: AuthedRequest, res) => {
     const uid = req.authUser?.id;
     if (!uid) return res.status(401).json({ error: 'Authenticated user session is required.' });
 
-    pruneExpiredPairings();
-
-    // Invalidate any older unconsumed pairing codes created by this user
-    for (const [existingCode, entry] of pairingChallenges.entries()) {
-      if (entry.userId === uid && !entry.consumed) {
-        pairingChallenges.delete(existingCode);
-      }
-    }
-
-    let code = generatePairingCode();
-    while (pairingChallenges.has(code)) {
-      code = generatePairingCode();
-    }
-
-    const now = Date.now();
-    const expiresAt = now + PAIRING_TTL_MS;
-    const token = crypto.randomBytes(24).toString('base64url');
-    const challenge: PairingChallenge = {
-      code,
-      token,
-      userId: uid,
-      createdAt: now,
-      expiresAt,
-      consumed: false,
-      pairedDevice: null,
-    };
-    pairingChallenges.set(code, challenge);
+    const challenge = pairingStore.createChallenge(uid);
 
     const host = req.get('host') || '';
     const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
     const origin = host ? `${proto}://${host}` : '';
     const qrPayload = JSON.stringify({
       type: 'kadam-cloud-pair-v1',
-      code,
-      token,
-      expiresAt: new Date(expiresAt).toISOString(),
+      code: challenge.code,
+      token: challenge.token,
+      expiresAt: new Date(challenge.expiresAt).toISOString(),
       endpoint: origin ? `${origin}/api/devices/pairing/confirm` : '/api/devices/pairing/confirm',
       supabaseUrl: SUPABASE_URL,
       projectRef: getProjectRef(SUPABASE_URL),
     });
 
     return res.json({
-      code,
-      expiresAt: new Date(expiresAt).toISOString(),
+      code: challenge.code,
+      expiresAt: new Date(challenge.expiresAt).toISOString(),
       ttlSeconds: Math.floor(PAIRING_TTL_MS / 1000),
       status: 'pending',
       qrPayload,
@@ -597,16 +562,11 @@ async function startServer() {
   });
 
   // Poll pairing status (owner-only)
-  app.get('/api/devices/pairing/status/:code', requireSupabaseAuth, (req: AuthedRequest, res) => {
+  app.get('/api/devices/pairing/status/:code', requireSupabaseAuth, pairingStatusLimiter, (req: AuthedRequest, res) => {
     const uid = req.authUser?.id;
     if (!uid) return res.status(401).json({ error: 'Authenticated user session is required.' });
 
-    pruneExpiredPairings();
-    const normalizedCode = String(req.params.code || '')
-      .trim()
-      .toUpperCase();
-    const challenge = pairingChallenges.get(normalizedCode);
-
+    const challenge = pairingStore.getChallenge(String(req.params.code || ''));
     if (!challenge) {
       return res.status(404).json({ status: 'expired', error: 'Pairing code not found or expired.' });
     }
@@ -614,7 +574,7 @@ async function startServer() {
       return res.status(403).json({ error: 'Access denied for this pairing code.' });
     }
     if (!challenge.consumed && Date.now() > challenge.expiresAt) {
-      pairingChallenges.delete(normalizedCode);
+      pairingStore.pruneExpired();
       return res.json({ status: 'expired', expiresAt: new Date(challenge.expiresAt).toISOString() });
     }
 
@@ -626,95 +586,62 @@ async function startServer() {
     });
   });
 
-  // Confirm pairing from Android app (authenticated user + single-use + expiry + ownership check)
-  app.post('/api/devices/pairing/confirm', requireSupabaseAuth, async (req: AuthedRequest, res) => {
+  // Confirm pairing from Android app (authenticated user + mandatory token + single-use + expiry + ownership check)
+  app.post('/api/devices/pairing/confirm', requireSupabaseAuth, pairingConfirmLimiter, async (req: AuthedRequest, res) => {
     const uid = req.authUser?.id;
     if (!uid) return res.status(401).json({ error: 'Authenticated user session is required.' });
 
-    pruneExpiredPairings();
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
-      code?: string;
-      token?: string;
-      deviceName?: string;
-      deviceModel?: string;
-      androidVersion?: string;
-      deviceIdentifier?: string;
+      code?: unknown;
+      token?: unknown;
+      deviceName?: unknown;
+      deviceModel?: unknown;
+      androidVersion?: unknown;
+      deviceIdentifier?: unknown;
     };
 
-    const normalizedCode = String(body.code || '')
-      .trim()
-      .toUpperCase();
-    if (!normalizedCode) {
-      return res.status(400).json({ error: 'Pairing code is required.' });
+    const outcome = pairingStore.confirmChallenge(uid, body);
+    if (!outcome.ok) {
+      return res.status(outcome.status).json({ error: outcome.error });
     }
+    const pairedDevice = outcome.device;
 
-    const challenge = pairingChallenges.get(normalizedCode);
-    if (!challenge) {
-      return res.status(404).json({ error: 'Pairing code is invalid or has expired.' });
-    }
-    if (challenge.userId !== uid) {
-      return res.status(403).json({ error: 'This pairing code belongs to another account.' });
-    }
-    if (challenge.consumed) {
-      return res.status(409).json({ error: 'This pairing code has already been used.' });
-    }
-    if (Date.now() > challenge.expiresAt) {
-      pairingChallenges.delete(normalizedCode);
-      return res.status(410).json({ error: 'Pairing code has expired. Generate a new code.' });
-    }
-    if (body.token && body.token !== challenge.token) {
-      return res.status(403).json({ error: 'Invalid pairing token.' });
-    }
-
-    const rawName = String(body.deviceName || body.deviceModel || '').trim();
-    if (!rawName) {
-      return res.status(400).json({ error: 'Device name or model is required.' });
-    }
-
-    const nowIso = new Date().toISOString();
-    const rawIdentifier = String(body.deviceIdentifier || '').trim();
-    const maskedId = rawIdentifier
-      ? rawIdentifier.length > 8
-        ? `${rawIdentifier.slice(0, 4)}…${rawIdentifier.slice(-4)}`
-        : rawIdentifier
-      : undefined;
-
-    const pairedDevice = {
-      id: crypto.randomUUID(),
-      name: rawName.slice(0, 80),
-      platform: 'android',
-      kind: 'backup',
-      folderId: null,
-      folderIds: [],
-      status: 'active',
-      deviceModel: body.deviceModel ? String(body.deviceModel).trim().slice(0, 80) : rawName.slice(0, 80),
-      androidVersion: body.androidVersion ? String(body.androidVersion).trim().slice(0, 32) : undefined,
-      deviceIdentifier: maskedId,
-      pairedAt: nowIso,
-      lastSeenAt: nowIso,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-
-    challenge.consumed = true;
-    challenge.pairedDevice = pairedDevice;
-
-    // Persist directly to user_metadata if server admin client is configured
+    // Persist directly to RLS-protected user_devices table if admin client is configured (pre-migration metadata fallback)
     if (supabaseAdmin) {
       try {
-        const { data: userRes } = await supabaseAdmin.auth.admin.getUserById(uid);
-        const currentMeta = (userRes?.user?.user_metadata || {}) as Record<string, unknown>;
-        const existingDevices = Array.isArray(currentMeta.devices)
-          ? (currentMeta.devices as Array<Record<string, unknown>>)
-          : [];
-        await supabaseAdmin.auth.admin.updateUserById(uid, {
-          user_metadata: {
-            ...currentMeta,
-            devices: [pairedDevice, ...existingDevices],
-          },
+        const { error: deviceInsertErr } = await supabaseAdmin.from('user_devices').insert({
+          id: pairedDevice.id,
+          user_id: uid,
+          folder_id: null,
+          name: pairedDevice.name,
+          platform: pairedDevice.platform,
+          kind: pairedDevice.kind,
+          status: pairedDevice.status,
+          folder_ids: [],
+          device_model: pairedDevice.deviceModel ?? null,
+          android_version: pairedDevice.androidVersion ?? null,
+          device_identifier: pairedDevice.deviceIdentifier ?? null,
+          paired_at: pairedDevice.pairedAt,
+          last_seen_at: pairedDevice.lastSeenAt,
+          created_at: pairedDevice.createdAt,
+          updated_at: pairedDevice.updatedAt,
         });
+
+        if (deviceInsertErr && isMissingTableOrColumnError(deviceInsertErr.message || '')) {
+          const { data: userRes } = await supabaseAdmin.auth.admin.getUserById(uid);
+          const currentMeta = (userRes?.user?.user_metadata || {}) as Record<string, unknown>;
+          const existingDevices = Array.isArray(currentMeta.devices)
+            ? (currentMeta.devices as Array<Record<string, unknown>>)
+            : [];
+          await supabaseAdmin.auth.admin.updateUserById(uid, {
+            user_metadata: {
+              ...currentMeta,
+              devices: [pairedDevice, ...existingDevices],
+            },
+          });
+        }
       } catch {
-        // Non-fatal: Web polling also saves pairedDevice to preferences
+        // Non-fatal: Web polling also persists pairedDevice via updatePreferences
       }
     }
 

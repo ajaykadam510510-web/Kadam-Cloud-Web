@@ -44,6 +44,11 @@ import {
   isFolderTrashed,
 } from '../lib/trashUtils';
 import { UserAvatar } from './UserAvatar';
+import {
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_POLICY_HINT,
+  validateStrongPassword,
+} from '../lib/passwordPolicy';
 
 export type SettingsSectionId =
   | 'account'
@@ -529,6 +534,7 @@ export function SettingsView({
   const [emailQuota, setEmailQuota] = useState(profile.preferences?.emailQuota ?? true);
 
   // Security state
+  const [currentPasswordForPw, setCurrentPasswordForPw] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNewPw, setShowNewPw] = useState(false);
@@ -537,6 +543,7 @@ export function SettingsView({
   const [pwMessage, setPwMessage] = useState<string | null>(null);
   const [pwError, setPwError] = useState<string | null>(null);
 
+  const [currentPasswordForEmail, setCurrentPasswordForEmail] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailMsg, setEmailMsg] = useState<string | null>(null);
@@ -633,6 +640,8 @@ export function SettingsView({
   // Delete account modal
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deletingAccount, setDeletingAccount] = useState(false);
 
   // Mobile drilldown state & bottom sheets
@@ -796,13 +805,23 @@ export function SettingsView({
     e.preventDefault();
     setPwError(null);
     setPwMessage(null);
+    if (!currentPasswordForPw) {
+      setPwError('Current password is required.');
+      return;
+    }
+    const pwCheck = validateStrongPassword(newPassword, { email: profile.email });
+    if (!pwCheck.valid) {
+      setPwError(pwCheck.reason || PASSWORD_POLICY_HINT);
+      return;
+    }
     if (newPassword !== confirmPassword) {
       setPwError('New passwords do not match.');
       return;
     }
     setPwLoading(true);
     try {
-      await cloudClient.updatePassword(newPassword);
+      await cloudClient.updatePassword(newPassword, currentPasswordForPw);
+      setCurrentPasswordForPw('');
       setNewPassword('');
       setConfirmPassword('');
       setPwMessage('Password updated successfully.');
@@ -816,11 +835,16 @@ export function SettingsView({
   const handleEmailSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!newEmail.trim()) return;
+    if (!currentPasswordForEmail) {
+      setEmailErr('Current password is required to change your email address.');
+      return;
+    }
     setEmailErr(null);
     setEmailMsg(null);
     setEmailLoading(true);
     try {
-      await cloudClient.updateEmail(newEmail.trim());
+      await cloudClient.updateEmail(newEmail.trim(), currentPasswordForEmail);
+      setCurrentPasswordForEmail('');
       setNewEmail('');
       setEmailMsg('Confirmation email sent to your new email address.');
     } catch (err) {
@@ -885,15 +909,23 @@ export function SettingsView({
   };
 
   const handleConfirmDeleteAccount = async () => {
-    if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') return;
+    if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
+      setDeleteError('Type DELETE to confirm permanent account deletion.');
+      return;
+    }
+    if (!deletePassword) {
+      setDeleteError('Enter your current password to confirm account deletion.');
+      return;
+    }
     setDeletingAccount(true);
+    setDeleteError(null);
     setErrorMsg(null);
     try {
-      await cloudClient.deleteOwnAccountData(profile.id);
+      await cloudClient.deleteOwnAccountData(profile.id, deleteConfirmText, deletePassword);
       setDeleteOpen(false);
       onSignOut();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to clear account data');
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete account');
       setDeletingAccount(false);
     }
   };
@@ -1515,6 +1547,8 @@ export function SettingsView({
                 type="button"
                 onClick={() => {
                   setDeleteConfirmText('');
+                  setDeletePassword('');
+                  setDeleteError(null);
                   setDeleteOpen(true);
                 }}
                 className="h-[38px] px-5 rounded-[4px] bg-[#F87171] hover:bg-[#EF4444] text-white text-[13.5px] font-semibold transition-colors whitespace-nowrap"
@@ -1990,12 +2024,23 @@ export function SettingsView({
                   </div>
                 )}
 
+                <div>
+                  <input
+                    type="password"
+                    required
+                    placeholder="Current password"
+                    value={currentPasswordForPw}
+                    onChange={(e) => setCurrentPasswordForPw(e.target.value)}
+                    className="w-full bg-transparent border-b border-[#404040] focus:border-white py-2 text-[14px] text-white placeholder-[#777777] outline-none"
+                  />
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
                   <div className="relative">
                     <input
                       type={showNewPw ? 'text' : 'password'}
                       required
-                      minLength={6}
+                      minLength={PASSWORD_MIN_LENGTH}
                       placeholder="New password"
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
@@ -2015,7 +2060,7 @@ export function SettingsView({
                     <input
                       type={showConfirmPw ? 'text' : 'password'}
                       required
-                      minLength={6}
+                      minLength={PASSWORD_MIN_LENGTH}
                       placeholder="Confirm new password"
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
@@ -2031,6 +2076,8 @@ export function SettingsView({
                     </button>
                   </div>
                 </div>
+
+                <p className="text-[11.5px] text-[#8E8E8E]">{PASSWORD_POLICY_HINT}</p>
 
                 <div className="flex justify-end">
                   <button
@@ -2090,10 +2137,21 @@ export function SettingsView({
                   </div>
                 </div>
 
+                <div>
+                  <input
+                    type="password"
+                    required
+                    placeholder="Current password to confirm email change"
+                    value={currentPasswordForEmail}
+                    onChange={(e) => setCurrentPasswordForEmail(e.target.value)}
+                    className="w-full bg-transparent border-b border-[#404040] focus:border-white py-1.5 text-[14px] text-white placeholder-[#777777] outline-none"
+                  />
+                </div>
+
                 <div className="flex justify-end">
                   <button
                     type="submit"
-                    disabled={emailLoading}
+                    disabled={emailLoading || !currentPasswordForEmail}
                     className="h-[34px] px-4 rounded-[4px] bg-[#8C8C8C] hover:bg-[#A0A0A0] disabled:opacity-50 text-white text-[13px] font-medium transition-colors"
                   >
                     {emailLoading ? 'Sending...' : 'Update email'}
@@ -3229,20 +3287,38 @@ export function SettingsView({
         >
           <div className="w-full max-w-md bg-[#1F1F1F] border border-[#343434] rounded-[8px] p-5 shadow-2xl">
             <div className="flex items-center justify-between mb-3">
-              <h3 className="text-[16px] font-bold text-white">Confirm account data deletion</h3>
+              <h3 className="text-[16px] font-bold text-white">Confirm permanent account deletion</h3>
               <button
                 type="button"
-                onClick={() => setDeleteOpen(false)}
+                onClick={() => {
+                  setDeleteOpen(false);
+                  setDeletePassword('');
+                  setDeleteConfirmText('');
+                  setDeleteError(null);
+                }}
                 className="p-1 text-[#A3A3A3] hover:text-white rounded"
               >
                 <X size={18} />
               </button>
             </div>
             <p className="text-[13px] text-[#B3B3B3] leading-relaxed mb-4">
-              This will permanently remove your stored files, folders, shared links, albums, and
-              playlists from Kadam Cloud and sign you out. Type{' '}
+              This will permanently delete your Kadam Cloud account along with all stored files,
+              folders, shared links, albums, playlists, contacts, notes, and paired devices. Verify
+              your current password and type{' '}
               <span className="font-mono text-white font-semibold">DELETE</span> to confirm.
             </p>
+            {deleteError && (
+              <div className="mb-3 px-3 py-2 rounded-[4px] bg-[#D91B23]/15 border border-[#D91B23]/40 text-[#FCA5A5] text-[12.5px]">
+                {deleteError}
+              </div>
+            )}
+            <input
+              type="password"
+              value={deletePassword}
+              onChange={(e) => setDeletePassword(e.target.value)}
+              placeholder="Current password"
+              className="w-full h-[38px] px-3 bg-[#141414] border border-[#383838] focus:border-[#EF4444] rounded-[4px] text-[13.5px] text-white outline-none mb-3"
+            />
             <input
               type="text"
               value={deleteConfirmText}
@@ -3253,7 +3329,12 @@ export function SettingsView({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setDeleteOpen(false)}
+                onClick={() => {
+                  setDeleteOpen(false);
+                  setDeletePassword('');
+                  setDeleteConfirmText('');
+                  setDeleteError(null);
+                }}
                 className="h-[36px] px-4 rounded-[4px] bg-[#2B2B2B] hover:bg-[#383838] text-white text-[13px] font-medium"
               >
                 Cancel
@@ -3261,7 +3342,9 @@ export function SettingsView({
               <button
                 type="button"
                 disabled={
-                  deletingAccount || deleteConfirmText.trim().toUpperCase() !== 'DELETE'
+                  deletingAccount ||
+                  !deletePassword ||
+                  deleteConfirmText.trim().toUpperCase() !== 'DELETE'
                 }
                 onClick={handleConfirmDeleteAccount}
                 className="h-[36px] px-4 rounded-[4px] bg-[#EF4444] hover:bg-[#DC2626] disabled:opacity-40 text-white text-[13px] font-semibold"

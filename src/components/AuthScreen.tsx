@@ -1,6 +1,11 @@
 import { FormEvent, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Eye, EyeOff, Lock, Mail, User } from 'lucide-react';
 import { cloudClient } from '../lib/cloudClient';
+import {
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_POLICY_HINT,
+  validateStrongPassword,
+} from '../lib/passwordPolicy';
 import { PublicConfig, UserProfile } from '../types/cloud';
 
 interface AuthScreenProps {
@@ -37,6 +42,12 @@ export function AuthScreen({ onAuthenticated, publicConfig }: AuthScreenProps) {
         const user = await cloudClient.signIn(email.trim(), password);
         onAuthenticated(user);
       } else if (mode === 'signup') {
+        const pwCheck = validateStrongPassword(password, { email: email.trim() });
+        if (!pwCheck.valid) {
+          setError(pwCheck.reason || PASSWORD_POLICY_HINT);
+          setLoading(false);
+          return;
+        }
         const result = await cloudClient.signUp(email.trim(), password, fullName.trim());
         if (result.user) {
           onAuthenticated(result.user);
@@ -222,10 +233,14 @@ export function AuthScreen({ onAuthenticated, publicConfig }: AuthScreenProps) {
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
-                  minLength={6}
+                  minLength={mode === 'signup' ? PASSWORD_MIN_LENGTH : 1}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
+                  placeholder={
+                    mode === 'signup'
+                      ? `Minimum ${PASSWORD_MIN_LENGTH} characters (A-Z, a-z, 0-9, symbol)`
+                      : 'Enter your password'
+                  }
                   className="w-full h-[44px] sm:h-[40px] pl-9 pr-10 bg-[#141414] border border-[#353535] focus:border-[#737373] rounded-[4px] text-[13.5px] text-white placeholder-[#666666] outline-none"
                 />
                 <button
@@ -237,6 +252,9 @@ export function AuthScreen({ onAuthenticated, publicConfig }: AuthScreenProps) {
                   {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
               </div>
+              {mode === 'signup' && (
+                <p className="mt-1.5 text-[11.5px] text-[#9A9A9A]">{PASSWORD_POLICY_HINT}</p>
+              )}
             </div>
           )}
 
