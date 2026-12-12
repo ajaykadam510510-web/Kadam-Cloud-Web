@@ -11,9 +11,17 @@ export function formatBytes(bytes: number): string {
 }
 
 let dateFormatMode: 'locale' | 'iso' = 'locale';
+let appLanguageCode = 'en';
 
 export function setAppDateFormatMode(mode: 'locale' | 'iso') {
   dateFormatMode = mode;
+}
+
+export function setAppLanguageMode(languageCode: string) {
+  appLanguageCode = (languageCode || 'en').trim() || 'en';
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = appLanguageCode;
+  }
 }
 
 export function formatDateTime(iso: string): string {
@@ -26,6 +34,20 @@ export function formatDateTime(iso: string): string {
   const mins = String(d.getMinutes()).padStart(2, '0');
   if (dateFormatMode === 'iso') {
     return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')} ${hours}:${mins}`;
+  }
+  if (appLanguageCode !== 'en') {
+    try {
+      return new Intl.DateTimeFormat(appLanguageCode, {
+        day: 'numeric',
+        month: 'numeric',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(d);
+    } catch {
+      // fall back to default format
+    }
   }
   return `${day}/${month}/${year}, ${hours}:${mins}`;
 }

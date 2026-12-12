@@ -178,12 +178,20 @@ async function startServer() {
   // Public runtime configuration (never exposes SUPABASE_SERVICE_ROLE_KEY)
   app.get('/api/public-config', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    const rawPublicUrl = (
+      process.env.PUBLIC_APP_URL ||
+      process.env.RENDER_EXTERNAL_URL ||
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
     res.json({
       configured: isSupabaseConfigured,
       supabaseUrl: SUPABASE_URL,
       supabaseAnonKey: SUPABASE_ANON_KEY,
       storageBucket: STORAGE_BUCKET,
       projectRef: getProjectRef(SUPABASE_URL),
+      publicAppUrl: rawPublicUrl || undefined,
       missingVars,
     });
   });
@@ -344,35 +352,98 @@ async function startServer() {
     return res.json({ removed: true, path: validPath });
   });
 
-  // Public Share Link Resolution via server-side Supabase Admin client
+  // Public Share Link Resolution via server-side Supabase client (admin preferred, user/anon fallback)
   app.get('/api/share/:token', async (req, res) => {
     const token = String(req.params.token || '').trim();
     if (!token) return res.status(400).json({ error: 'Missing share token' });
 
-    if (!isSupabaseConfigured || !supabaseAdmin) {
+    if (!isSupabaseConfigured) {
+      return res.status(503).json({
+        error: 'Supabase is not configured on the server.',
+      });
+    }
+
+    const authHeader = req.headers.authorization;
+    const bearerToken =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : '';
+
+    const userClient = bearerToken ? createUserScopedSupabase(bearerToken) : null;
+    const client = supabaseAdmin || userClient || supabasePublic;
+
+    if (!client) {
       return res.status(503).json({
         error:
           'Public share links require SUPABASE_URL and a valid service_role SUPABASE_SERVICE_ROLE_KEY on the server.',
       });
     }
 
-    const { data: link, error } = await supabaseAdmin
+    const { data: link, error } = await client
       .from('shared_links')
       .select('*')
       .eq('token', token)
-      .single();
+      .maybeSingle();
 
-    if (error || !link || !link.is_public) {
+    if (error && !supabaseAdmin) {
+      return res.status(503).json({
+        error:
+          'Public share links require SUPABASE_SERVICE_ROLE_KEY on the server, or sign in as the owner to open this link.',
+      });
+    }
+
+    if (!link && !supabaseAdmin && !userClient) {
+      return res.status(503).json({
+        error:
+          'Public share links require SUPABASE_SERVICE_ROLE_KEY on the server, or sign in to open this link.',
+      });
+    }
+
+    const linkPublic =
+      link && 'is_public' in link
+        ? link.is_public
+        : link && 'public' in link
+          ? link.public
+          : link && 'is_active' in link
+            ? link.is_active
+            : true;
+
+    if (error || !link || linkPublic === false) {
       return res.status(404).json({ error: 'Shared item not found or link is private' });
     }
     if (link.expires_at && new Date(link.expires_at).getTime() < Date.now()) {
       return res.status(410).json({ error: 'This shared link has expired' });
     }
 
-    await supabaseAdmin
-      .from('shared_links')
-      .update({ view_count: (link.view_count || 0) + 1 })
-      .eq('id', link.id);
+    if ('view_count' in link) {
+      try {
+        await client
+          .from('shared_links')
+          .update({ view_count: (Number(link.view_count) || 0) + 1 })
+          .eq('id', link.id);
+      } catch {
+        // Non-fatal if caller only has read access
+      }
+    }
+
+    const buildSignedUrls = async (storagePath: string, fileName: string) => {
+      const cleanStoragePath = normalizeStoragePath(storagePath || '', STORAGE_BUCKET);
+      if (!cleanStoragePath) {
+        return { viewUrl: null as string | null, downloadUrl: null as string | null };
+      }
+
+      const [viewRes, downloadRes] = await Promise.all([
+        client.storage.from(STORAGE_BUCKET).createSignedUrl(cleanStoragePath, 3600),
+        client.storage
+          .from(STORAGE_BUCKET)
+          .createSignedUrl(cleanStoragePath, 3600, { download: fileName }),
+      ]);
+
+      return {
+        viewUrl: viewRes.data?.signedUrl || downloadRes.data?.signedUrl || null,
+        downloadUrl: downloadRes.data?.signedUrl || viewRes.data?.signedUrl || null,
+      };
+    };
 
     const isFolderChainTrashed = async (startFolderId: string | null | undefined) => {
       let cursor = startFolderId || null;
@@ -380,7 +451,7 @@ async function startServer() {
       while (cursor && visited.size < 20) {
         if (visited.has(cursor)) break;
         visited.add(cursor);
-        const { data: parentFolder } = await supabaseAdmin
+        const { data: parentFolder } = await client
           .from('folders')
           .select('*')
           .eq('id', cursor)
@@ -393,11 +464,11 @@ async function startServer() {
     };
 
     if (link.file_id) {
-      const { data: file } = await supabaseAdmin
+      const { data: file } = await client
         .from('files')
         .select('*')
         .eq('id', link.file_id)
-        .single();
+        .maybeSingle();
       if (!file || detectRowTrashMetadata(file).isTrashed) {
         return res.status(404).json({ error: 'Shared file no longer exists' });
       }
@@ -405,28 +476,27 @@ async function startServer() {
         return res.status(404).json({ error: 'Shared file no longer exists' });
       }
 
-      const cleanStoragePath = normalizeStoragePath(file.storage_path || '', STORAGE_BUCKET);
-      const { data: signed } = await supabaseAdmin.storage
-        .from(STORAGE_BUCKET)
-        .createSignedUrl(cleanStoragePath, 3600);
+      const displayName = extractOriginalFileName(file.name, file.original_name);
+      const { viewUrl, downloadUrl } = await buildSignedUrls(file.storage_path || '', displayName);
 
       return res.json({
         kind: 'file',
-        name: extractOriginalFileName(file.name, file.original_name),
+        name: displayName,
         mimeType: file.mime_type,
-        sizeBytes: file.size_bytes,
+        sizeBytes: Number(file.size_bytes || 0),
         category: file.category,
         createdAt: file.created_at,
-        downloadUrl: signed?.signedUrl || null,
+        viewUrl,
+        downloadUrl,
       });
     }
 
     if (link.folder_id) {
-      const { data: folder } = await supabaseAdmin
+      const { data: folder } = await client
         .from('folders')
         .select('*')
         .eq('id', link.folder_id)
-        .single();
+        .maybeSingle();
       if (!folder || detectRowTrashMetadata(folder).isTrashed) {
         return res.status(404).json({ error: 'Shared folder no longer exists' });
       }
@@ -434,21 +504,31 @@ async function startServer() {
         return res.status(404).json({ error: 'Shared folder no longer exists' });
       }
 
-      const { data: files } = await supabaseAdmin
+      const { data: files } = await client
         .from('files')
         .select('*')
         .eq('folder_id', folder.id);
 
-      const activeFolderFiles = (files || [])
-        .filter((f) => !detectRowTrashMetadata(f).isTrashed)
-        .map((f) => ({
-          id: f.id,
-          name: extractOriginalFileName(f.name, f.original_name),
-          mime_type: f.mime_type,
-          size_bytes: f.size_bytes,
-          category: f.category,
-          created_at: f.created_at,
-        }));
+      const nonTrashed = (files || []).filter((f) => !detectRowTrashMetadata(f).isTrashed);
+      const activeFolderFiles = await Promise.all(
+        nonTrashed.map(async (f) => {
+          const displayName = extractOriginalFileName(f.name, f.original_name);
+          const { viewUrl, downloadUrl } = await buildSignedUrls(
+            f.storage_path || '',
+            displayName
+          );
+          return {
+            id: f.id,
+            name: displayName,
+            mime_type: f.mime_type,
+            size_bytes: Number(f.size_bytes || 0),
+            category: f.category,
+            created_at: f.created_at,
+            viewUrl,
+            downloadUrl,
+          };
+        })
+      );
 
       return res.json({
         kind: 'folder',

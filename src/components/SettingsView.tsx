@@ -34,7 +34,9 @@ import {
   UserProfile,
   ViewMode,
 } from '../types/cloud';
-import { formatBytes, formatDateTime, setAppDateFormatMode } from '../lib/format';
+import { formatBytes, formatDateTime, setAppDateFormatMode, setAppLanguageMode } from '../lib/format';
+import { getLanguageOption, INTERNATIONAL_LANGUAGES, trLabel } from '../lib/i18n';
+import { LanguageModal } from './LanguageModal';
 import { cloudClient } from '../lib/cloudClient';
 import {
   buildFolderMap,
@@ -489,6 +491,7 @@ export function SettingsView({
     qrToken: profile.preferences?.qrToken ?? profile.id.replace(/-/g, '').slice(0, 12),
     appearance: profile.preferences?.appearance ?? 'system',
     dateFormat: profile.preferences?.dateFormat ?? 'locale',
+    language: profile.preferences?.language ?? 'en',
     homePage: profile.preferences?.homePage ?? 'drive',
     notifyUploads: profile.preferences?.notifyUploads ?? true,
     notifyShares: profile.preferences?.notifyShares ?? true,
@@ -511,6 +514,7 @@ export function SettingsView({
   const [dateFormat, setDateFormat] = useState<UserPreferences['dateFormat']>(
     defaultPrefs.dateFormat
   );
+  const [language, setLanguage] = useState<string>(defaultPrefs.language || 'en');
   const [homePage, setHomePage] = useState<AppPage>(defaultPrefs.homePage);
 
   // Notifications state
@@ -636,9 +640,16 @@ export function SettingsView({
     directSectionKey > 0 ? 'section' : 'menu'
   );
   const [appearanceSheetOpen, setAppearanceSheetOpen] = useState(false);
+  const [languageSheetOpen, setLanguageSheetOpen] = useState(false);
   const [aboutSheetOpen, setAboutSheetOpen] = useState(false);
   const [supportSheetOpen, setSupportSheetOpen] = useState(false);
   const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
+
+  useEffect(() => {
+    if (profile.preferences?.language) {
+      setLanguage(profile.preferences.language);
+    }
+  }, [profile.preferences?.language]);
 
   useEffect(() => {
     if (directSectionKey > 0) {
@@ -914,7 +925,7 @@ export function SettingsView({
             </div>
 
             <h1 className="text-[22px] font-bold text-white tracking-tight mt-1 mb-4">
-              Settings
+              {trLabel(language, 'settings')}
             </h1>
 
             <div className="space-y-0.5">
@@ -928,7 +939,7 @@ export function SettingsView({
               >
                 <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
                   <Bell size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
-                  <span>Notifications</span>
+                  <span>{trLabel(language, 'notifications')}</span>
                 </span>
                 <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
               </button>
@@ -943,7 +954,7 @@ export function SettingsView({
               >
                 <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
                   <Lock size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
-                  <span>Security</span>
+                  <span>{trLabel(language, 'security')}</span>
                 </span>
                 <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
               </button>
@@ -958,7 +969,7 @@ export function SettingsView({
               >
                 <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
                   <Folder size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
-                  <span>File management</span>
+                  <span>{trLabel(language, 'fileManagement')}</span>
                 </span>
                 <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
               </button>
@@ -970,7 +981,22 @@ export function SettingsView({
               >
                 <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
                   <Palette size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
-                  <span>Appearance</span>
+                  <span>{trLabel(language, 'appearance')}</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setLanguageSheetOpen(true)}
+                className="w-full min-h-[52px] flex items-center justify-between py-2 text-left active:bg-[#1E1E1E] rounded-[8px] px-1 -mx-1 transition-colors"
+              >
+                <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
+                  <Globe size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
+                  <span>{trLabel(language, 'language')}</span>
+                </span>
+                <span className="flex items-center gap-1.5 text-[13.5px] text-[#9A9A9A] shrink-0">
+                  <span>{getLanguageOption(language).nativeName}</span>
+                  <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
                 </span>
               </button>
 
@@ -984,7 +1010,7 @@ export function SettingsView({
               >
                 <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
                   <Shield size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
-                  <span>Plan &amp; storage</span>
+                  <span>{trLabel(language, 'planAndStorage')}</span>
                 </span>
                 <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
               </button>
@@ -999,7 +1025,7 @@ export function SettingsView({
               >
                 <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
                   <ArrowUpDown size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
-                  <span>Transfers</span>
+                  <span>{trLabel(language, 'transfers')}</span>
                 </span>
                 <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
               </button>
@@ -1014,13 +1040,15 @@ export function SettingsView({
               >
                 <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
                   <MessageSquare size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
-                  <span>Contacts and notes</span>
+                  <span>{trLabel(language, 'contactsAndNotes')}</span>
                 </span>
                 <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
               </button>
             </div>
 
-            <h2 className="text-[18px] font-bold text-white mt-6 mb-2">More info</h2>
+            <h2 className="text-[18px] font-bold text-white mt-6 mb-2">
+              {trLabel(language, 'moreInfo')}
+            </h2>
 
             <div className="space-y-0.5">
               <button
@@ -1032,7 +1060,7 @@ export function SettingsView({
                   <span className="w-[22px] h-[22px] rounded-full border-[1.75px] border-[#E5E5E5] flex items-center justify-center text-[11px] font-bold text-[#E5E5E5] shrink-0">
                     K
                   </span>
-                  <span>About Kadam Cloud</span>
+                  <span>{trLabel(language, 'aboutKadamCloud')}</span>
                 </span>
                 <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
               </button>
@@ -1044,7 +1072,7 @@ export function SettingsView({
               >
                 <span className="flex items-center gap-4 text-[15.5px] font-normal text-[#F3F3F3]">
                   <Headphones size={20} strokeWidth={1.75} className="text-[#E5E5E5] shrink-0" />
-                  <span>Support</span>
+                  <span>{trLabel(language, 'support')}</span>
                 </span>
                 <ChevronRight size={19} className="text-[#B3B3B3] shrink-0" />
               </button>
@@ -1414,6 +1442,34 @@ export function SettingsView({
                       }}
                     />
                   </div>
+                </div>
+
+                <div className="py-5">
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-[13.5px] font-medium text-white">Language</span>
+                    <select
+                      value={language}
+                      aria-label="Language"
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setLanguage(next);
+                        setAppLanguageMode(next);
+                        void persistPreferences({ language: next });
+                      }}
+                      className="bg-[#141414] text-[13.5px] text-white border border-transparent hover:border-[#3A3A3A] rounded px-2 py-1 outline-none cursor-pointer max-w-[220px]"
+                    >
+                      {INTERNATIONAL_LANGUAGES.map((lang) => (
+                        <option key={lang.code} value={lang.code} className="bg-[#1E1E1E] text-white">
+                          {lang.nativeName === lang.name
+                            ? lang.name
+                            : `${lang.nativeName} (${lang.name})`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <p className="text-[12px] text-[#7A7A7A] mt-2">
+                    Choose your preferred display language for Kadam Cloud
+                  </p>
                 </div>
 
                 <div className="pt-5">
@@ -3051,6 +3107,17 @@ export function SettingsView({
           ))}
         </div>
       </MobileBottomSheet>
+
+      <LanguageModal
+        open={languageSheetOpen}
+        selectedLanguage={language}
+        onSelectLanguage={async (code) => {
+          setLanguage(code);
+          setAppLanguageMode(code);
+          await persistPreferences({ language: code });
+        }}
+        onClose={() => setLanguageSheetOpen(false)}
+      />
 
       {/* Mobile About Kadam Cloud Bottom Sheet */}
       <MobileBottomSheet

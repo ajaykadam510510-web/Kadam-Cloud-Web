@@ -116,6 +116,7 @@ export interface UserPreferences {
   qrToken: string;
   appearance: 'system' | 'light' | 'dark';
   dateFormat: 'locale' | 'iso';
+  language?: string;
   homePage: AppPage;
   notifyUploads: boolean;
   notifyShares: boolean;
@@ -229,6 +230,30 @@ export interface SharedLink {
   itemName?: string;
   itemType?: 'folder' | FileCategory;
   itemSizeBytes?: number;
+  signedUrl?: string;
+}
+
+export interface PublicShareFileItem {
+  id: string;
+  name: string;
+  mime_type: string;
+  size_bytes: number;
+  category: FileCategory;
+  created_at: string;
+  viewUrl?: string | null;
+  downloadUrl?: string | null;
+}
+
+export interface PublicSharePayload {
+  kind: 'file' | 'folder';
+  name: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  category?: FileCategory;
+  createdAt: string;
+  viewUrl?: string | null;
+  downloadUrl?: string | null;
+  files?: PublicShareFileItem[];
 }
 
 export interface Album {
@@ -258,6 +283,7 @@ export interface PublicConfig {
   supabaseAnonKey: string;
   storageBucket: string;
   projectRef?: string;
+  publicAppUrl?: string;
   missingVars: string[];
 }
 

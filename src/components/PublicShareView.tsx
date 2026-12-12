@@ -1,26 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Download, Folder } from 'lucide-react';
+import { Download, ExternalLink, Eye, Folder, X } from 'lucide-react';
 import { formatBytes, formatCategoryLabel, formatDateTime } from '../lib/format';
 import { FileTypeIcon } from './FileIcon';
-import { FileCategory } from '../types/cloud';
-
-interface SharePayload {
-  kind: 'file' | 'folder';
-  name: string;
-  mimeType?: string;
-  sizeBytes?: number;
-  category?: FileCategory;
-  createdAt: string;
-  downloadUrl?: string | null;
-  files?: Array<{
-    id: string;
-    name: string;
-    mime_type: string;
-    size_bytes: number;
-    category: FileCategory;
-    created_at: string;
-  }>;
-}
+import { PublicShareFileItem, PublicSharePayload } from '../types/cloud';
+import { cloudClient } from '../lib/cloudClient';
 
 export function PublicShareView({
   token,
@@ -31,27 +14,78 @@ export function PublicShareView({
 }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [payload, setPayload] = useState<SharePayload | null>(null);
+  const [payload, setPayload] = useState<PublicSharePayload | null>(null);
+  const [previewItem, setPreviewItem] = useState<PublicShareFileItem | null>(null);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    fetch(`/api/share/${encodeURIComponent(token)}`)
-      .then(async (res) => {
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || 'Shared link unavailable');
-        if (active) setPayload(data as SharePayload);
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load shared item');
-      })
-      .finally(() => {
+    setError(null);
+    setPayload(null);
+    setPreviewItem(null);
+
+    (async () => {
+      try {
+        const accessToken = await cloudClient.getAccessToken();
+        const headers: Record<string, string> = {};
+        if (accessToken) {
+          headers.Authorization = `Bearer ${accessToken}`;
+        }
+
+        const res = await fetch(`/api/share/${encodeURIComponent(token)}`, {
+          headers,
+          cache: 'no-store',
+        });
+        const data = (await res.json().catch(() => ({}))) as Partial<PublicSharePayload> & {
+          error?: string;
+        };
+
+        if (res.ok && data.kind) {
+          if (active) setPayload(data as PublicSharePayload);
+          return;
+        }
+
+        if (accessToken && (res.status === 503 || res.status === 404)) {
+          try {
+            const directPayload = await cloudClient.resolveShareAsAuthenticatedUser(token);
+            if (active) setPayload(directPayload);
+            return;
+          } catch (fallbackErr) {
+            if (active) {
+              setError(
+                fallbackErr instanceof Error
+                  ? fallbackErr.message
+                  : data.error || 'Shared link unavailable'
+              );
+            }
+            return;
+          }
+        }
+
+        throw new Error(data.error || 'Shared link unavailable');
+      } catch (err) {
+        if (active) {
+          setError(err instanceof Error ? err.message : 'Unable to load shared item');
+        }
+      } finally {
         if (active) setLoading(false);
-      });
+      }
+    })();
+
     return () => {
       active = false;
     };
   }, [token]);
+
+  const singleViewUrl = payload?.viewUrl || payload?.downloadUrl || null;
+  const singleDownloadUrl = payload?.downloadUrl || payload?.viewUrl || null;
+  const canPreviewSingle =
+    payload?.kind === 'file' &&
+    Boolean(singleViewUrl) &&
+    (payload.category === 'image' ||
+      payload.category === 'video' ||
+      payload.category === 'audio' ||
+      payload.category === 'pdf');
 
   return (
     <div className="min-h-[100dvh] bg-[#141414] text-[#F3F3F3] flex flex-col">
@@ -87,7 +121,7 @@ export function PublicShareView({
             </button>
           </div>
         ) : (
-          <div className="max-w-xl w-full bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-4 sm:p-6">
+          <div className="max-w-2xl w-full bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-4 sm:p-6">
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4 mb-5">
               <div className="flex items-center gap-3 min-w-0">
                 {payload.kind === 'folder' ? (
@@ -113,17 +147,62 @@ export function PublicShareView({
                 </div>
               </div>
 
-              {payload.kind === 'file' && payload.downloadUrl && (
-                <a
-                  href={payload.downloadUrl}
-                  download={payload.name}
-                  className="h-[40px] sm:h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center justify-center gap-2 shrink-0 w-full sm:w-auto"
-                >
-                  <Download size={15} />
-                  <span>Download</span>
-                </a>
+              {payload.kind === 'file' && singleDownloadUrl && (
+                <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+                  {singleViewUrl && (
+                    <a
+                      href={singleViewUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-[40px] sm:h-[36px] px-3.5 rounded-[4px] bg-[#2B2B2B] hover:bg-[#383838] text-white font-medium text-[13px] inline-flex items-center justify-center gap-1.5"
+                    >
+                      <ExternalLink size={14} />
+                      <span>Open</span>
+                    </a>
+                  )}
+                  <a
+                    href={singleDownloadUrl}
+                    download={payload.name}
+                    className="h-[40px] sm:h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center justify-center gap-2 flex-1 sm:flex-initial"
+                  >
+                    <Download size={15} />
+                    <span>Download</span>
+                  </a>
+                </div>
               )}
             </div>
+
+            {canPreviewSingle && singleViewUrl && (
+              <div className="mb-4 rounded-[6px] overflow-hidden bg-[#121212] border border-[#2B2B2B] flex items-center justify-center">
+                {payload.category === 'image' && (
+                  <img
+                    src={singleViewUrl}
+                    alt={payload.name}
+                    className="max-h-[420px] w-auto object-contain"
+                  />
+                )}
+                {payload.category === 'video' && (
+                  <video
+                    src={singleViewUrl}
+                    controls
+                    playsInline
+                    className="w-full max-h-[420px]"
+                  />
+                )}
+                {payload.category === 'audio' && (
+                  <div className="w-full p-5">
+                    <audio src={singleViewUrl} controls className="w-full" />
+                  </div>
+                )}
+                {payload.category === 'pdf' && (
+                  <iframe
+                    src={singleViewUrl}
+                    title={payload.name}
+                    className="w-full h-[420px] border-0 bg-white"
+                  />
+                )}
+              </div>
+            )}
 
             {payload.kind === 'folder' && (
               <div className="border-t border-[#2B2B2B] pt-3 space-y-1">
@@ -132,26 +211,134 @@ export function PublicShareView({
                     This shared folder is empty.
                   </p>
                 ) : (
-                  payload.files.map((f) => (
-                    <div
-                      key={f.id}
-                      className="flex items-center justify-between py-2 px-2 rounded hover:bg-[#252525]"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <FileTypeIcon category={f.category} name={f.name} size={17} />
-                        <span className="text-[13.5px] text-white truncate">{f.name}</span>
+                  payload.files.map((f) => {
+                    const itemDownload = f.downloadUrl || f.viewUrl || null;
+                    const itemView = f.viewUrl || f.downloadUrl || null;
+                    const canInlinePreview =
+                      Boolean(itemView) &&
+                      (f.category === 'image' ||
+                        f.category === 'video' ||
+                        f.category === 'audio' ||
+                        f.category === 'pdf');
+                    return (
+                      <div
+                        key={f.id}
+                        className="flex items-center justify-between gap-3 py-2.5 px-2.5 rounded-[6px] hover:bg-[#252525]"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <FileTypeIcon category={f.category} name={f.name} size={18} />
+                          <div className="min-w-0">
+                            <p className="text-[13.5px] text-white truncate">{f.name}</p>
+                            <p className="text-[11.5px] text-[#8E8E8E] tabular-nums">
+                              {formatBytes(f.size_bytes)}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {canInlinePreview && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewItem(f)}
+                              title="Preview"
+                              className="h-[32px] px-2.5 rounded-[4px] bg-[#2B2B2B] hover:bg-[#383838] text-[#E5E5E5] text-[12px] inline-flex items-center gap-1"
+                            >
+                              <Eye size={13} />
+                              <span className="hidden sm:inline">View</span>
+                            </button>
+                          )}
+                          {itemDownload && (
+                            <a
+                              href={itemDownload}
+                              download={f.name}
+                              title={`Download ${f.name}`}
+                              className="h-[32px] px-2.5 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] text-[12px] font-semibold inline-flex items-center gap-1"
+                            >
+                              <Download size={13} />
+                              <span className="hidden sm:inline">Download</span>
+                            </a>
+                          )}
+                        </div>
                       </div>
-                      <span className="text-[12px] text-[#9A9A9A] tabular-nums shrink-0">
-                        {formatBytes(f.size_bytes)}
-                      </span>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             )}
           </div>
         )}
       </main>
+
+      {previewItem && (previewItem.viewUrl || previewItem.downloadUrl) && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
+          onClick={() => setPreviewItem(null)}
+        >
+          <div
+            className="w-full max-w-3xl bg-[#1C1C1C] border border-[#323232] rounded-[8px] overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="h-[48px] px-4 border-b border-[#2C2C2C] flex items-center justify-between gap-3">
+              <span className="text-[14px] font-semibold text-white truncate">
+                {previewItem.name}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {(previewItem.downloadUrl || previewItem.viewUrl) && (
+                  <a
+                    href={previewItem.downloadUrl || previewItem.viewUrl || '#'}
+                    download={previewItem.name}
+                    className="h-[30px] px-3 rounded-[4px] bg-white text-[#141414] text-[12px] font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <Download size={13} />
+                    <span>Download</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPreviewItem(null)}
+                  className="p-1.5 text-[#A3A3A3] hover:text-white"
+                  aria-label="Close preview"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 bg-[#121212] flex items-center justify-center max-h-[75dvh] overflow-auto">
+              {previewItem.category === 'image' && (
+                <img
+                  src={previewItem.viewUrl || previewItem.downloadUrl || ''}
+                  alt={previewItem.name}
+                  className="max-h-[68dvh] w-auto object-contain"
+                />
+              )}
+              {previewItem.category === 'video' && (
+                <video
+                  src={previewItem.viewUrl || previewItem.downloadUrl || ''}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="w-full max-h-[68dvh]"
+                />
+              )}
+              {previewItem.category === 'audio' && (
+                <audio
+                  src={previewItem.viewUrl || previewItem.downloadUrl || ''}
+                  controls
+                  autoPlay
+                  className="w-full"
+                />
+              )}
+              {previewItem.category === 'pdf' && (
+                <iframe
+                  src={previewItem.viewUrl || previewItem.downloadUrl || ''}
+                  title={previewItem.name}
+                  className="w-full h-[68dvh] border-0 bg-white"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -4,8 +4,11 @@ import {
   CloudDeviceEntry,
   CloudFile,
   CloudFolder,
+  FileCategory,
   Playlist,
   PublicConfig,
+  PublicShareFileItem,
+  PublicSharePayload,
   SharedLink,
   UserPreferences,
   UserProfile,
@@ -28,6 +31,7 @@ import {
   normalizeStoragePath,
 } from './trashUtils';
 import type { TrashMetaFields } from '../types/cloud';
+import { isPrivatePreviewOrigin } from './shareUrl';
 
 export function mapFolderRow(r: Record<string, any>): CloudFolder {
   const trashMeta = detectRowTrashMetadata(r);
@@ -76,6 +80,48 @@ export function mapFileRow(r: Record<string, any>): CloudFile {
   };
 }
 
+export function mapShareRow(r: Record<string, any>): SharedLink {
+  const publicVal =
+    r.is_public !== undefined
+      ? r.is_public
+      : r.public !== undefined
+        ? r.public
+        : r.is_active !== undefined
+          ? r.is_active
+          : true;
+  const rawSignedUrl = r.signed_url ?? r.share_url ?? r.url ?? r.public_url ?? r.download_url;
+  return {
+    id: r.id,
+    userId: r.user_id,
+    fileId: r.file_id ?? null,
+    folderId: r.folder_id ?? null,
+    token: r.token ?? r.share_token ?? r.code ?? '',
+    isPublic: publicVal === null ? true : Boolean(publicVal),
+    expiresAt: r.expires_at ?? null,
+    viewCount: Number(r.view_count || 0),
+    createdAt: r.created_at || new Date().toISOString(),
+    itemName: typeof r.item_name === 'string' && r.item_name ? r.item_name : undefined,
+    itemType: typeof r.item_type === 'string' && r.item_type ? (r.item_type as SharedLink['itemType']) : undefined,
+    itemSizeBytes:
+      r.item_size_bytes !== undefined && r.item_size_bytes !== null
+        ? Number(r.item_size_bytes)
+        : undefined,
+    signedUrl: typeof rawSignedUrl === 'string' && rawSignedUrl ? rawSignedUrl : undefined,
+  };
+}
+
+function generateShareToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(8);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`.slice(0, 16);
+}
+
 function chunkArray<T>(items: T[], size = 100): T[][] {
   const chunks: T[][] = [];
   for (let i = 0; i < items.length; i += size) {
@@ -117,14 +163,21 @@ class CloudClient {
   private supabase: SupabaseClient | null = null;
   private folderColumns: Set<string> | null = null;
   private fileColumns: Set<string> | null = null;
+  private sharedLinkColumns: Set<string> | null = null;
+  private missingSharedLinkColumns = new Set<string>();
 
-  private recordColumns(table: 'folders' | 'files', rows: Record<string, any>[] | null | undefined) {
+  private recordColumns(
+    table: 'folders' | 'files' | 'shared_links',
+    rows: Record<string, any>[] | null | undefined
+  ) {
     if (!Array.isArray(rows) || rows.length === 0) return;
     const cols = new Set(Object.keys(rows[0]));
     if (table === 'folders') {
       this.folderColumns = cols;
-    } else {
+    } else if (table === 'files') {
       this.fileColumns = cols;
+    } else {
+      this.sharedLinkColumns = cols;
     }
   }
 
@@ -258,6 +311,7 @@ class CloudClient {
       supabaseAnonKey: anon,
       storageBucket: serverConfig?.storageBucket || 'kadam-cloud-files',
       projectRef,
+      publicAppUrl: serverConfig?.publicAppUrl,
       missingVars,
     };
 
@@ -410,6 +464,23 @@ class CloudClient {
       appearance:
         meta.appearance === 'light' || meta.appearance === 'dark' ? meta.appearance : 'system',
       dateFormat: meta.date_format === 'iso' ? 'iso' : 'locale',
+      language: (() => {
+        if (typeof meta.language === 'string' && meta.language) {
+          try {
+            window.localStorage.setItem(`kadam_language_v1_${uid}`, meta.language);
+          } catch {
+            // ignore
+          }
+          return meta.language;
+        }
+        try {
+          const cached = window.localStorage.getItem(`kadam_language_v1_${uid}`);
+          if (cached) return cached;
+        } catch {
+          // ignore
+        }
+        return 'en';
+      })(),
       homePage:
         typeof meta.home_page === 'string' &&
         ['home', 'drive', 'photos', 'videos', 'recents', 'favourites'].includes(meta.home_page)
@@ -757,6 +828,14 @@ class CloudClient {
     if (patch.qrToken !== undefined) metaUpdates.qr_token = patch.qrToken;
     if (patch.appearance !== undefined) metaUpdates.appearance = patch.appearance;
     if (patch.dateFormat !== undefined) metaUpdates.date_format = patch.dateFormat;
+    if (patch.language !== undefined) {
+      metaUpdates.language = patch.language;
+      try {
+        window.localStorage.setItem(`kadam_language_v1_${userId}`, patch.language);
+      } catch {
+        // ignore
+      }
+    }
     if (patch.homePage !== undefined) metaUpdates.home_page = patch.homePage;
     if (patch.notifyUploads !== undefined) metaUpdates.notify_uploads = patch.notifyUploads;
     if (patch.notifyShares !== undefined) metaUpdates.notify_shares = patch.notifyShares;
@@ -1137,22 +1216,13 @@ class CloudClient {
 
     this.recordColumns('folders', foldersRes.data);
     this.recordColumns('files', filesRes.data);
+    this.recordColumns('shared_links', sharesRes.data);
 
     const folders: CloudFolder[] = (foldersRes.data || []).map((r) => mapFolderRow(r));
 
     const files: CloudFile[] = (filesRes.data || []).map((r) => mapFileRow(r));
 
-    const shares: SharedLink[] = (sharesRes.data || []).map((r) => ({
-      id: r.id,
-      userId: r.user_id,
-      fileId: r.file_id,
-      folderId: r.folder_id,
-      token: r.token,
-      isPublic: Boolean(r.is_public),
-      expiresAt: r.expires_at,
-      viewCount: Number(r.view_count || 0),
-      createdAt: r.created_at,
-    }));
+    const shares: SharedLink[] = (sharesRes.data || []).map((r) => mapShareRow(r));
 
     const albumMap = new Map<string, string[]>();
     for (const item of albumItemsRes.data || []) {
@@ -1736,45 +1806,485 @@ class CloudClient {
 
   async createShareLink(
     userId: string,
-    target: { fileId?: string; folderId?: string; expiresAt?: string | null }
+    target: {
+      fileId?: string;
+      folderId?: string;
+      storagePath?: string;
+      itemName?: string;
+      itemType?: 'folder' | FileCategory;
+      itemSizeBytes?: number;
+      expiresAt?: string | null;
+    }
   ): Promise<SharedLink> {
-    await this.init();
+    const cfg = await this.init();
     const sb = this.getSupabase();
-    const token = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
-    const { data, error } = await sb
-      .from('shared_links')
-      .insert({
-        user_id: userId,
-        file_id: target.fileId || null,
-        folder_id: target.folderId || null,
-        token,
-        is_public: true,
-        expires_at: target.expiresAt || null,
-      })
-      .select('*')
-      .single();
-    if (error) throw new Error(error.message);
-    return {
-      id: data.id,
-      userId: data.user_id,
-      fileId: data.file_id,
-      folderId: data.folder_id,
-      token: data.token,
-      isPublic: Boolean(data.is_public),
-      expiresAt: data.expires_at,
-      viewCount: Number(data.view_count || 0),
-      createdAt: data.created_at,
+    const token = generateShareToken();
+    const resolvedItemName = (target.itemName || '').trim() || 'Shared item';
+    const resolvedItemType = target.itemType || (target.folderId ? 'folder' : 'other');
+    const resolvedItemSize = Number.isFinite(target.itemSizeBytes)
+      ? Math.max(0, Number(target.itemSizeBytes))
+      : 0;
+    const configuredPublicBase = (cfg.publicAppUrl || '').trim().replace(/\/+$/, '');
+    const shareBase =
+      configuredPublicBase &&
+      !isPrivatePreviewOrigin(configuredPublicBase.replace(/^https?:\/\//i, '').split('/')[0])
+        ? configuredPublicBase
+        : typeof window !== 'undefined' && window.location?.origin
+          ? window.location.origin
+          : '';
+    const sharePageUrl = shareBase
+      ? `${shareBase}/?share=${encodeURIComponent(token)}`
+      : `/?share=${encodeURIComponent(token)}`;
+    const defaultExpiresAt =
+      target.expiresAt || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+    let resolvedSignedUrl = sharePageUrl;
+    if (target.storagePath) {
+      try {
+        const cleanPath = normalizeStoragePath(target.storagePath, cfg.storageBucket);
+        if (cleanPath) {
+          const { data: signedData } = await sb.storage
+            .from(cfg.storageBucket)
+            .createSignedUrl(cleanPath, 60 * 60 * 24 * 7);
+          if (signedData?.signedUrl) {
+            resolvedSignedUrl = signedData.signedUrl;
+          }
+        }
+      } catch {
+        // Keep sharePageUrl fallback if signed URL creation is unavailable
+      }
+    }
+
+    const canSendCol = (col: string) =>
+      !this.missingSharedLinkColumns.has(col) &&
+      (!this.sharedLinkColumns || this.sharedLinkColumns.has(col));
+
+    const payload: Record<string, unknown> = {
+      user_id: userId,
     };
+
+    if (target.fileId) {
+      payload.file_id = target.fileId;
+    } else if (canSendCol('file_id')) {
+      payload.file_id = null;
+    }
+
+    if (target.folderId) {
+      payload.folder_id = target.folderId;
+    } else if (canSendCol('folder_id')) {
+      payload.folder_id = null;
+    }
+
+    const tokenCol = canSendCol('token')
+      ? 'token'
+      : canSendCol('share_token')
+        ? 'share_token'
+        : canSendCol('code')
+          ? 'code'
+          : 'token';
+    payload[tokenCol] = token;
+
+    if (canSendCol('item_name')) {
+      payload.item_name = resolvedItemName;
+    }
+    if (canSendCol('item_type')) {
+      payload.item_type = resolvedItemType;
+    }
+    if (canSendCol('item_size_bytes')) {
+      payload.item_size_bytes = resolvedItemSize;
+    }
+    if (canSendCol('signed_url')) {
+      payload.signed_url = resolvedSignedUrl;
+    }
+
+    if (canSendCol('is_public')) {
+      payload.is_public = true;
+    } else if (
+      this.sharedLinkColumns?.has('public') &&
+      !this.missingSharedLinkColumns.has('public')
+    ) {
+      payload.public = true;
+    } else if (
+      this.sharedLinkColumns?.has('is_active') &&
+      !this.missingSharedLinkColumns.has('is_active')
+    ) {
+      payload.is_active = true;
+    }
+
+    if (target.expiresAt && canSendCol('expires_at')) {
+      payload.expires_at = target.expiresAt;
+    }
+
+    const optionalCols = new Set([
+      'item_name',
+      'item_type',
+      'item_size_bytes',
+      'signed_url',
+      'share_url',
+      'url',
+      'public_url',
+      'download_url',
+      'is_public',
+      'public',
+      'is_active',
+      'expires_at',
+      'view_count',
+      'updated_at',
+      ...(target.fileId ? [] : ['file_id']),
+      ...(target.folderId ? [] : ['folder_id']),
+    ]);
+
+    const resolveNotNullFallback = (col: string): unknown => {
+      switch (col) {
+        case 'item_name':
+        case 'name':
+        case 'title':
+          return resolvedItemName;
+        case 'item_type':
+        case 'type':
+        case 'kind':
+          return resolvedItemType;
+        case 'item_size_bytes':
+        case 'size_bytes':
+          return resolvedItemSize;
+        case 'signed_url':
+        case 'share_url':
+        case 'url':
+        case 'public_url':
+        case 'download_url':
+          return resolvedSignedUrl;
+        case 'storage_path':
+          return target.storagePath || '';
+        case 'bucket':
+        case 'storage_bucket':
+          return cfg.storageBucket;
+        case 'expires_at':
+          return defaultExpiresAt;
+        case 'created_at':
+        case 'updated_at':
+          return new Date().toISOString();
+        case 'expires_in':
+        case 'expiry_seconds':
+          return 60 * 60 * 24 * 7;
+        case 'is_public':
+        case 'public':
+        case 'is_active':
+          return true;
+        case 'view_count':
+          return 0;
+        case 'token':
+        case 'share_token':
+        case 'code':
+          return token;
+        default:
+          return undefined;
+      }
+    };
+
+    let lastMessage = 'Unable to create share link';
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      const { data, error } = await sb
+        .from('shared_links')
+        .insert(payload)
+        .select('*')
+        .maybeSingle();
+      if (!error) {
+        if (data) {
+          this.recordColumns('shared_links', [data]);
+          return mapShareRow(data);
+        }
+        return {
+          id: token,
+          userId,
+          fileId: target.fileId || null,
+          folderId: target.folderId || null,
+          token,
+          isPublic: true,
+          expiresAt: target.expiresAt || null,
+          viewCount: 0,
+          createdAt: new Date().toISOString(),
+          itemName: resolvedItemName,
+          itemType: resolvedItemType,
+          itemSizeBytes: resolvedItemSize,
+          signedUrl: resolvedSignedUrl,
+        };
+      }
+
+      lastMessage = error.message || lastMessage;
+      const missingCol = this.extractMissingColumnError(lastMessage);
+      if (missingCol && missingCol in payload) {
+        if (optionalCols.has(missingCol)) {
+          this.missingSharedLinkColumns.add(missingCol);
+          this.sharedLinkColumns?.delete(missingCol);
+          delete payload[missingCol];
+          continue;
+        }
+        if (missingCol === 'token' && !this.missingSharedLinkColumns.has('share_token')) {
+          this.missingSharedLinkColumns.add('token');
+          delete payload.token;
+          payload.share_token = token;
+          continue;
+        }
+        if (missingCol === 'share_token' && !this.missingSharedLinkColumns.has('code')) {
+          this.missingSharedLinkColumns.add('share_token');
+          delete payload.share_token;
+          payload.code = token;
+          continue;
+        }
+      }
+
+      const notNullMatch = /null value in column "([^"]+)"/i.exec(lastMessage);
+      if (notNullMatch?.[1]) {
+        const requiredCol = notNullMatch[1];
+        const fallbackVal = resolveNotNullFallback(requiredCol);
+        if (fallbackVal !== undefined && payload[requiredCol] !== fallbackVal) {
+          this.missingSharedLinkColumns.delete(requiredCol);
+          payload[requiredCol] = fallbackVal;
+          continue;
+        }
+      }
+
+      if (/duplicate key|unique constraint/i.test(lastMessage) || error?.code === '23505') {
+        const query = sb.from('shared_links').select('*').eq('user_id', userId);
+        const scoped = target.fileId
+          ? query.eq('file_id', target.fileId)
+          : target.folderId
+            ? query.eq('folder_id', target.folderId)
+            : query;
+        const { data: existing } = await scoped.limit(1).maybeSingle();
+        if (existing) {
+          this.recordColumns('shared_links', [existing]);
+          const mapped = mapShareRow(existing);
+          const existingIsPrivate =
+            !mapped.signedUrl ||
+            isPrivatePreviewOrigin(mapped.signedUrl.replace(/^https?:\/\//i, '').split('/')[0]);
+          if (existingIsPrivate && resolvedSignedUrl && resolvedSignedUrl !== sharePageUrl) {
+            return { ...mapped, signedUrl: resolvedSignedUrl };
+          }
+          return mapped;
+        }
+      }
+
+      throw new Error(lastMessage);
+    }
+
+    throw new Error(lastMessage);
   }
 
-  async updateShareLink(id: string, patch: { isPublic?: boolean; expiresAt?: string | null }): Promise<void> {
+  async getFileShareSignedUrl(storagePath: string): Promise<string | null> {
+    try {
+      const cfg = await this.init();
+      const sb = this.getSupabase();
+      const cleanPath = normalizeStoragePath(storagePath, cfg.storageBucket);
+      if (!cleanPath) return null;
+      const { data, error } = await sb.storage
+        .from(cfg.storageBucket)
+        .createSignedUrl(cleanPath, 60 * 60 * 24 * 7);
+      if (error || !data?.signedUrl) return null;
+      return data.signedUrl;
+    } catch {
+      return null;
+    }
+  }
+
+  async getAccessToken(): Promise<string | null> {
+    try {
+      const cfg = await this.init();
+      if (!cfg.configured || !this.supabase) return null;
+      const { data } = await this.supabase.auth.getSession();
+      return data.session?.access_token || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async resolveShareAsAuthenticatedUser(token: string): Promise<PublicSharePayload> {
+    const cfg = await this.init();
+    const sb = this.getSupabase();
+
+    const { data: link, error } = await sb
+      .from('shared_links')
+      .select('*')
+      .eq('token', token)
+      .maybeSingle();
+
+    const linkPublic =
+      link && 'is_public' in link
+        ? link.is_public
+        : link && 'public' in link
+          ? link.public
+          : link && 'is_active' in link
+            ? link.is_active
+            : true;
+
+    if (error || !link || linkPublic === false) {
+      throw new Error('Shared item not found or link is private');
+    }
+    if (link.expires_at && new Date(link.expires_at).getTime() < Date.now()) {
+      throw new Error('This shared link has expired');
+    }
+
+    const buildSignedUrls = async (storagePath: string, fileName: string) => {
+      const cleanPath = normalizeStoragePath(storagePath || '', cfg.storageBucket);
+      if (!cleanPath) return { viewUrl: null, downloadUrl: null };
+      const [viewRes, downloadRes] = await Promise.all([
+        sb.storage.from(cfg.storageBucket).createSignedUrl(cleanPath, 3600),
+        sb.storage.from(cfg.storageBucket).createSignedUrl(cleanPath, 3600, { download: fileName }),
+      ]);
+      return {
+        viewUrl: viewRes.data?.signedUrl || downloadRes.data?.signedUrl || null,
+        downloadUrl: downloadRes.data?.signedUrl || viewRes.data?.signedUrl || null,
+      };
+    };
+
+    const isFolderChainTrashed = async (startFolderId: string | null | undefined) => {
+      let cursor = startFolderId || null;
+      const visited = new Set<string>();
+      while (cursor && visited.size < 20) {
+        if (visited.has(cursor)) break;
+        visited.add(cursor);
+        const { data: parentFolder } = await sb
+          .from('folders')
+          .select('*')
+          .eq('id', cursor)
+          .maybeSingle();
+        if (!parentFolder) break;
+        if (detectRowTrashMetadata(parentFolder).isTrashed) return true;
+        cursor = parentFolder.parent_id || null;
+      }
+      return false;
+    };
+
+    if (link.file_id) {
+      const { data: file } = await sb
+        .from('files')
+        .select('*')
+        .eq('id', link.file_id)
+        .maybeSingle();
+      if (!file || detectRowTrashMetadata(file).isTrashed) {
+        throw new Error('Shared file no longer exists');
+      }
+      if (file.folder_id && (await isFolderChainTrashed(file.folder_id))) {
+        throw new Error('Shared file no longer exists');
+      }
+
+      const mapped = mapFileRow(file);
+      const displayName = getDisplayFileName(mapped);
+      const { viewUrl, downloadUrl } = await buildSignedUrls(mapped.storagePath, displayName);
+
+      return {
+        kind: 'file',
+        name: displayName,
+        mimeType: mapped.mimeType,
+        sizeBytes: mapped.sizeBytes,
+        category: mapped.category,
+        createdAt: mapped.createdAt,
+        viewUrl,
+        downloadUrl,
+      };
+    }
+
+    if (link.folder_id) {
+      const { data: folder } = await sb
+        .from('folders')
+        .select('*')
+        .eq('id', link.folder_id)
+        .maybeSingle();
+      if (!folder || detectRowTrashMetadata(folder).isTrashed) {
+        throw new Error('Shared folder no longer exists');
+      }
+      if (folder.parent_id && (await isFolderChainTrashed(folder.parent_id))) {
+        throw new Error('Shared folder no longer exists');
+      }
+
+      const { data: files } = await sb.from('files').select('*').eq('folder_id', folder.id);
+      const nonTrashed = (files || []).filter((f) => !detectRowTrashMetadata(f).isTrashed);
+      const activeFolderFiles: PublicShareFileItem[] = await Promise.all(
+        nonTrashed.map(async (raw) => {
+          const mapped = mapFileRow(raw);
+          const displayName = getDisplayFileName(mapped);
+          const { viewUrl, downloadUrl } = await buildSignedUrls(mapped.storagePath, displayName);
+          return {
+            id: mapped.id,
+            name: displayName,
+            mime_type: mapped.mimeType,
+            size_bytes: mapped.sizeBytes,
+            category: mapped.category,
+            created_at: mapped.createdAt,
+            viewUrl,
+            downloadUrl,
+          };
+        })
+      );
+
+      return {
+        kind: 'folder',
+        name: getDisplayFolderName(mapFolderRow(folder)),
+        createdAt: folder.created_at,
+        files: activeFolderFiles,
+      };
+    }
+
+    throw new Error('Shared item not found');
+  }
+
+  async updateShareLink(
+    id: string,
+    patch: { isPublic?: boolean; expiresAt?: string | null }
+  ): Promise<void> {
     await this.init();
     const sb = this.getSupabase();
     const updates: Record<string, unknown> = {};
-    if (patch.isPublic !== undefined) updates.is_public = patch.isPublic;
-    if (patch.expiresAt !== undefined) updates.expires_at = patch.expiresAt;
-    const { error } = await sb.from('shared_links').update(updates).eq('id', id);
-    if (error) throw new Error(error.message);
+
+    const resolveVisibilityCol = (): string | null => {
+      for (const candidate of ['is_public', 'public', 'is_active']) {
+        if (
+          !this.missingSharedLinkColumns.has(candidate) &&
+          (!this.sharedLinkColumns || this.sharedLinkColumns.has(candidate))
+        ) {
+          return candidate;
+        }
+      }
+      return null;
+    };
+
+    if (patch.isPublic !== undefined) {
+      const visCol = resolveVisibilityCol();
+      if (visCol) {
+        updates[visCol] = patch.isPublic;
+      } else if (patch.expiresAt === undefined) {
+        throw new Error(
+          'Visibility toggle is not supported by the current shared_links schema; you can revoke the link instead.'
+        );
+      }
+    }
+    if (
+      patch.expiresAt !== undefined &&
+      !this.missingSharedLinkColumns.has('expires_at') &&
+      (!this.sharedLinkColumns || this.sharedLinkColumns.has('expires_at'))
+    ) {
+      updates.expires_at = patch.expiresAt;
+    }
+
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (Object.keys(updates).length === 0) return;
+      const { error } = await sb.from('shared_links').update(updates).eq('id', id);
+      if (!error) return;
+
+      const missingCol = this.extractMissingColumnError(error.message || '');
+      if (missingCol && missingCol in updates) {
+        this.missingSharedLinkColumns.add(missingCol);
+        this.sharedLinkColumns?.delete(missingCol);
+        delete updates[missingCol];
+        if (Object.keys(updates).length === 0 && patch.isPublic !== undefined) {
+          throw new Error(
+            'Visibility toggle is not supported by the current shared_links schema; you can revoke the link instead.'
+          );
+        }
+        continue;
+      }
+      throw new Error(error.message);
+    }
   }
 
   async deleteShareLink(id: string): Promise<void> {

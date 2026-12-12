@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { AppPage, CloudFolder, UserProfile } from '../types/cloud';
 import { formatBytes } from '../lib/format';
+import { getLanguageOption, trLabel, UiLabelKey } from '../lib/i18n';
 import { FolderGraphic } from './FileIcon';
 import { buildFolderMap, getDisplayFolderName, isFolderTrashed } from '../lib/trashUtils';
 
@@ -33,6 +34,7 @@ interface SidebarProps {
   profile: UserProfile;
   usedBytes: number;
   onOpenUpgrade: () => void;
+  onOpenLanguage?: () => void;
   hideDesktop?: boolean;
   folders?: CloudFolder[];
   currentFolderId?: string | null;
@@ -93,6 +95,7 @@ export function Sidebar({
   profile,
   usedBytes,
   onOpenUpgrade,
+  onOpenLanguage,
   hideDesktop = false,
   folders = [],
   currentFolderId = null,
@@ -100,6 +103,26 @@ export function Sidebar({
 }: SidebarProps) {
   const [driveTreeExpanded, setDriveTreeExpanded] = useState(false);
   const [expandedFolderIds, setExpandedFolderIds] = useState<Set<string>>(() => new Set());
+
+  const selectedLang = profile.preferences?.language || 'en';
+  const activeLangOption = getLanguageOption(selectedLang);
+
+  const navLabelMap: Partial<Record<AppPage, UiLabelKey>> = {
+    home: 'home',
+    drive: 'drive',
+    media: 'media',
+    shared: 'shared',
+    devices: 'devices',
+    'object-storage': 'objectStorage',
+    recents: 'recents',
+    favourites: 'favourites',
+    bin: 'bin',
+    settings: 'settings',
+  };
+  const getNavLabel = (page: AppPage, fallback: string) => {
+    const key = navLabelMap[page];
+    return key ? trLabel(selectedLang, key) : fallback;
+  };
 
   const limitBytes = profile.storageLimitBytes || 20 * 1024 * 1024 * 1024;
   const pct = Math.min(100, Math.max(0, (usedBytes / limitBytes) * 100));
@@ -368,7 +391,7 @@ export function Sidebar({
                     <button
                       type="button"
                       onClick={() => handleSelect(item.id)}
-                      title={isCollapsedDesktop ? item.label : undefined}
+                      title={isCollapsedDesktop ? getNavLabel(item.id, item.label) : undefined}
                       className={`flex items-center gap-3 flex-1 min-w-0 h-full text-left ${
                         isCollapsedDesktop ? 'justify-center' : ''
                       }`}
@@ -378,7 +401,9 @@ export function Sidebar({
                         className={`shrink-0 ${active ? 'text-white' : 'text-[#C8C8C8]'}`}
                       />
                       {!isCollapsedDesktop && (
-                        <span className="truncate whitespace-nowrap">{item.label}</span>
+                        <span className="truncate whitespace-nowrap">
+                          {getNavLabel(item.id, item.label)}
+                        </span>
                       )}
                     </button>
                   </div>
@@ -400,7 +425,7 @@ export function Sidebar({
                   <button
                     type="button"
                     onClick={() => handleSelect(item.id)}
-                    title={isCollapsedDesktop ? item.label : undefined}
+                    title={isCollapsedDesktop ? getNavLabel(item.id, item.label) : undefined}
                     className={`relative w-full h-[40px] flex items-center text-[13.5px] transition-colors ${
                       isCollapsedDesktop ? 'justify-center px-0' : 'px-4 gap-3'
                     } ${
@@ -420,7 +445,9 @@ export function Sidebar({
                       className={`shrink-0 ${active ? 'text-white' : 'text-[#C8C8C8]'}`}
                     />
                     {!isCollapsedDesktop && (
-                      <span className="truncate whitespace-nowrap">{item.label}</span>
+                      <span className="truncate whitespace-nowrap">
+                        {getNavLabel(item.id, item.label)}
+                      </span>
                     )}
                   </button>
                 </li>
@@ -471,7 +498,7 @@ export function Sidebar({
               onClick={onOpenUpgrade}
               className="w-full h-[38px] rounded-[6px] border border-[#9E9E9E] bg-[#18191A] hover:bg-[#2A2B2D] text-white text-[13.5px] font-semibold transition-colors whitespace-nowrap"
             >
-              Upgrade
+              {trLabel(selectedLang, 'upgrade')}
             </button>
             <button
               type="button"
@@ -581,7 +608,7 @@ export function Sidebar({
                         strokeWidth={1.75}
                         className={item.active ? 'text-white shrink-0' : 'text-[#D4D4D4] shrink-0'}
                       />
-                      <span>{item.label}</span>
+                      <span>{getNavLabel(item.id, item.label)}</span>
                     </button>
                   </li>
                 );
@@ -615,7 +642,7 @@ export function Sidebar({
                         strokeWidth={1.75}
                         className={item.active ? 'text-white shrink-0' : 'text-[#D4D4D4] shrink-0'}
                       />
-                      <span>{item.label}</span>
+                      <span>{getNavLabel(item.id, item.label)}</span>
                     </button>
                   </li>
                 );
@@ -644,7 +671,7 @@ export function Sidebar({
                 }}
                 className="w-full h-[38px] rounded-[6px] border border-[#737373] bg-[#181818] active:bg-[#2A2A2A] text-white text-[13.5px] font-semibold"
               >
-                Upgrade
+                {trLabel(selectedLang, 'upgrade')}
               </button>
             </div>
           </nav>
@@ -653,13 +680,24 @@ export function Sidebar({
           <div className="border-t border-[#262626] py-1 shrink-0 pb-[max(10px,env(safe-area-inset-bottom))]">
             <button
               type="button"
-              onClick={() => handleSelect('settings')}
+              onClick={() => {
+                onCloseMobile();
+                if (onOpenLanguage) {
+                  onOpenLanguage();
+                } else {
+                  handleSelect('settings');
+                }
+              }}
               className="w-full min-h-[54px] px-5 flex items-center gap-4 text-left active:bg-[#242424] transition-colors"
             >
               <Globe size={22} strokeWidth={1.75} className="text-[#D4D4D4] shrink-0" />
-              <div>
-                <p className="text-[15.5px] text-white leading-tight">Language</p>
-                <p className="text-[13px] text-[#9A9A9A] mt-0.5">English</p>
+              <div className="min-w-0">
+                <p className="text-[15.5px] text-white leading-tight">
+                  {trLabel(selectedLang, 'language')}
+                </p>
+                <p className="text-[13px] text-[#9A9A9A] mt-0.5 truncate">
+                  {activeLangOption.nativeName}
+                </p>
               </div>
             </button>
             <button
@@ -672,7 +710,7 @@ export function Sidebar({
               }`}
             >
               <Settings size={22} strokeWidth={1.75} className="text-[#D4D4D4] shrink-0" />
-              <span className="text-[15.5px]">Settings</span>
+              <span className="text-[15.5px]">{trLabel(selectedLang, 'settings')}</span>
             </button>
           </div>
         </div>

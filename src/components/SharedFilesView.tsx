@@ -30,6 +30,9 @@ import { FileTypeIcon, FolderGraphic } from './FileIcon';
 import { SharePickerModal } from './Modals';
 import { MobileBottomSheet, MobileRadioCircle } from './MobileBottomSheet';
 import { useResolvedImageUrl } from '../lib/heicPreview';
+import { copyTextToClipboard } from '../lib/clipboard';
+import { cloudClient } from '../lib/cloudClient';
+import { getPublicShareUrl, isPrivatePreviewOrigin } from '../lib/shareUrl';
 
 type SharedTab = 'incoming' | 'outgoing' | 'links' | 'requests';
 type LinkTypeFilter = 'all' | 'folder' | 'image' | 'video' | 'audio' | 'document' | 'pdf' | 'other';
@@ -40,10 +43,12 @@ interface SharedFilesViewProps {
   files: CloudFile[];
   folders: CloudFolder[];
   searchQuery: string;
+  publicAppUrl?: string | null;
   onTogglePublic: (share: SharedLink) => Promise<void>;
   onRevokeShare: (id: string) => Promise<void>;
   onShareFolder?: (folder: CloudFolder) => Promise<void>;
   onShareFile?: (file: CloudFile) => Promise<void>;
+  onOpenShare?: (token: string) => void;
 }
 
 function SharedThumbnail({
@@ -118,10 +123,12 @@ export function SharedFilesView({
   files,
   folders,
   searchQuery,
+  publicAppUrl,
   onTogglePublic,
   onRevokeShare,
   onShareFolder,
   onShareFile,
+  onOpenShare,
 }: SharedFilesViewProps) {
   const [activeTab, setActiveTab] = useState<SharedTab>('links');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -193,14 +200,22 @@ export function SharedFilesView({
     enriched.length > 0 && enriched.every((item) => selectedIds.has(item.share.id));
   const someSelected = selectedIds.size > 0 && !allSelected;
 
-  const copyShareUrl = async (share: SharedLink) => {
-    const url = `${window.location.origin}/?share=${encodeURIComponent(share.token)}`;
-    try {
-      await navigator.clipboard.writeText(url);
+  const copyShareUrl = async (share: SharedLink, file?: CloudFile) => {
+    let effectiveShare = share;
+    const currentIsPrivate =
+      !effectiveShare.signedUrl ||
+      isPrivatePreviewOrigin(effectiveShare.signedUrl.replace(/^https?:\/\//i, '').split('/')[0]);
+    if (file && isPrivatePreviewOrigin() && currentIsPrivate) {
+      const freshSigned = await cloudClient.getFileShareSignedUrl(file.storagePath);
+      if (freshSigned) {
+        effectiveShare = { ...effectiveShare, signedUrl: freshSigned };
+      }
+    }
+    const { url } = getPublicShareUrl(effectiveShare, publicAppUrl);
+    const ok = await copyTextToClipboard(url);
+    if (ok) {
       setCopiedId(share.id);
-      setTimeout(() => setCopiedId(null), 2000);
-    } catch {
-      // ignore clipboard restrictions
+      setTimeout(() => setCopiedId((prev) => (prev === share.id ? null : prev)), 2200);
     }
   };
 
@@ -417,8 +432,9 @@ export function SharedFilesView({
                 type="button"
                 onClick={async () => {
                   const s = mobileShareTarget.share;
+                  const f = mobileShareTarget.file;
                   setMobileShareTarget(null);
-                  await copyShareUrl(s);
+                  await copyShareUrl(s, f);
                 }}
                 className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
               >
@@ -426,10 +442,15 @@ export function SharedFilesView({
                 <span>{copiedId === mobileShareTarget.share.id ? 'Copied link' : 'Copy link'}</span>
               </button>
               <a
-                href={`${window.location.origin}/?share=${encodeURIComponent(
-                  mobileShareTarget.share.token
-                )}`}
-                onClick={() => setMobileShareTarget(null)}
+                href={getPublicShareUrl(mobileShareTarget.share, publicAppUrl).url}
+                onClick={(e) => {
+                  const token = mobileShareTarget.share.token;
+                  setMobileShareTarget(null);
+                  if (onOpenShare) {
+                    e.preventDefault();
+                    onOpenShare(token);
+                  }
+                }}
                 className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
               >
                 <ExternalLink size={20} className="text-[#D4D4D4]" />
@@ -817,7 +838,7 @@ export function SharedFilesView({
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
                 {enriched.map(({ share, file, name, isFolder, category, variant }) => {
                   const selected = selectedIds.has(share.id);
-                  const shareUrl = `${window.location.origin}/?share=${encodeURIComponent(share.token)}`;
+                  const shareUrl = getPublicShareUrl(share, publicAppUrl).url;
                   const isCopied = copiedId === share.id;
                   return (
                     <div
@@ -829,13 +850,20 @@ export function SharedFilesView({
                       }`}
                     >
                       <div className="relative aspect-[4/3] bg-[#161616] overflow-hidden">
-                        <SharedThumbnail
-                          file={file}
-                          isFolder={isFolder}
-                          variant={variant}
-                          category={category}
-                          name={name}
-                        />
+                        <button
+                          type="button"
+                          onClick={() => onOpenShare?.(share.token)}
+                          className="w-full h-full block text-left"
+                          title={`Open ${name}`}
+                        >
+                          <SharedThumbnail
+                            file={file}
+                            isFolder={isFolder}
+                            variant={variant}
+                            category={category}
+                            name={name}
+                          />
+                        </button>
 
                         <button
                           type="button"
@@ -864,7 +892,7 @@ export function SharedFilesView({
                         {/* Top-right copy-link pill matching screenshot 215100 */}
                         <button
                           type="button"
-                          onClick={() => copyShareUrl(share)}
+                          onClick={() => copyShareUrl(share, file)}
                           title={isCopied ? 'Copied!' : 'Copy link'}
                           aria-label="Copy share link"
                           className="absolute top-2 right-2 w-7 h-7 rounded-[4px] bg-[#141414]/85 hover:bg-black text-white flex items-center justify-center shadow"
@@ -903,6 +931,12 @@ export function SharedFilesView({
                           <div className="flex items-center gap-1">
                             <a
                               href={shareUrl}
+                              onClick={(e) => {
+                                if (onOpenShare) {
+                                  e.preventDefault();
+                                  onOpenShare(share.token);
+                                }
+                              }}
                               title="Open shared view"
                               className="p-1 text-[#8E8E8E] hover:text-white rounded hover:bg-[#2A2A2A]"
                             >
@@ -937,22 +971,26 @@ export function SharedFilesView({
                     </tr>
                   </thead>
                   <tbody>
-                    {enriched.map(({ share, name, isFolder, category, variant }) => {
-                      const shareUrl = `${window.location.origin}/?share=${encodeURIComponent(share.token)}`;
+                    {enriched.map(({ share, file, name, isFolder, category, variant }) => {
+                      const shareUrl = getPublicShareUrl(share, publicAppUrl).url;
                       return (
                         <tr
                           key={share.id}
                           className="h-[46px] border-b border-[#1E1E1E] hover:bg-[#1C1C1C] transition-colors"
                         >
                           <td className="pr-4 max-w-[280px]">
-                            <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => onOpenShare?.(share.token)}
+                              className="flex items-center gap-3 text-left max-w-full hover:underline"
+                            >
                               {isFolder ? (
                                 <FolderGraphic variant={variant} size={19} />
                               ) : (
                                 <FileTypeIcon category={category} name={name} size={18} />
                               )}
                               <span className="text-[13.5px] text-[#F2F2F2] truncate">{name}</span>
-                            </div>
+                            </button>
                           </td>
                           <td className="pr-4">
                             <button
@@ -983,7 +1021,7 @@ export function SharedFilesView({
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => copyShareUrl(share)}
+                                onClick={() => copyShareUrl(share, file)}
                                 className="h-[28px] px-2.5 rounded-[4px] bg-[#262626] hover:bg-[#333333] text-[12px] text-white inline-flex items-center gap-1.5"
                               >
                                 {copiedId === share.id ? (
@@ -1000,6 +1038,12 @@ export function SharedFilesView({
                               </button>
                               <a
                                 href={shareUrl}
+                                onClick={(e) => {
+                                  if (onOpenShare) {
+                                    e.preventDefault();
+                                    onOpenShare(share.token);
+                                  }
+                                }}
                                 title="Open shared view"
                                 className="p-1.5 text-[#A3A3A3] hover:text-white rounded hover:bg-[#2A2A2A]"
                               >
@@ -1037,6 +1081,13 @@ export function SharedFilesView({
           onShareFolder={onShareFolder}
           onShareFile={onShareFile}
         />
+      )}
+
+      {copiedId && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-[6px] bg-[#262626] border border-[#3B3B3B] text-white text-[13px] font-medium shadow-xl flex items-center gap-2 pointer-events-none">
+          <Check size={14} className="text-[#22C55E]" />
+          <span>Share link copied</span>
+        </div>
       )}
     </div>
   );

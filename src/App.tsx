@@ -4,6 +4,7 @@ import {
   AppPage,
   CloudFile,
   CloudFolder,
+  FileCategory,
   NotificationItem,
   Playlist,
   PublicConfig,
@@ -12,6 +13,7 @@ import {
   ViewMode,
 } from './types/cloud';
 import { cloudClient } from './lib/cloudClient';
+import { isPrivatePreviewOrigin } from './lib/shareUrl';
 import { AuthScreen } from './components/AuthScreen';
 import { PublicShareView } from './components/PublicShareView';
 import { Sidebar } from './components/Sidebar';
@@ -33,7 +35,8 @@ import {
   SettingsSidebar,
   SettingsView,
 } from './components/SettingsView';
-import { setAppDateFormatMode } from './lib/format';
+import { setAppDateFormatMode, setAppLanguageMode } from './lib/format';
+import { LanguageModal } from './components/LanguageModal';
 import {
   buildFolderMap,
   getDisplayFileName,
@@ -56,6 +59,26 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     return params.get('share');
   });
+
+  useEffect(() => {
+    const onPopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      setShareToken(params.get('share'));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const handleOpenShareToken = useCallback((token: string) => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('share', token);
+      window.history.pushState({}, '', url.toString());
+    } catch {
+      // ignore sandboxed history restrictions
+    }
+    setShareToken(token);
+  }, []);
 
   const [booting, setBooting] = useState(true);
   const [publicConfig, setPublicConfig] = useState<PublicConfig>({
@@ -124,7 +147,9 @@ export default function App() {
   const [shareModalData, setShareModalData] = useState<{
     share: SharedLink;
     name: string;
+    itemType: 'folder' | FileCategory;
   } | null>(null);
+  const [creatingShare, setCreatingShare] = useState(false);
   const [previewFile, setPreviewFile] = useState<CloudFile | null>(null);
   const [previewList, setPreviewList] = useState<CloudFile[]>([]);
   const [collectionPickerTarget, setCollectionPickerTarget] = useState<{
@@ -133,6 +158,7 @@ export default function App() {
     files?: CloudFile[];
   } | null>(null);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [languageModalOpen, setLanguageModalOpen] = useState(false);
 
   const loadWorkspace = useCallback(async (userId: string) => {
     setWorkspaceLoading(true);
@@ -168,6 +194,7 @@ export default function App() {
             setProfile(user);
             setViewMode(user.defaultView);
             setAppDateFormatMode(user.preferences?.dateFormat || 'locale');
+            setAppLanguageMode(user.preferences?.language || 'en');
             if (user.preferences?.homePage) {
               setActivePage(user.preferences.homePage);
             }
@@ -202,6 +229,7 @@ export default function App() {
               setProfile(refreshedProfile);
               setViewMode(refreshedProfile.defaultView);
               setAppDateFormatMode(refreshedProfile.preferences?.dateFormat || 'locale');
+              setAppLanguageMode(refreshedProfile.preferences?.language || 'en');
               if (event === 'PASSWORD_RECOVERY') {
                 setSettingsSection('security');
                 setSettingsDirectKey((k) => k + 1);
@@ -237,6 +265,7 @@ export default function App() {
         setProfile(fresh);
         setViewMode(fresh.defaultView);
         setAppDateFormatMode(fresh.preferences?.dateFormat || 'locale');
+        setAppLanguageMode(fresh.preferences?.language || 'en');
       }
     } catch {
       // ignore background refresh error
@@ -303,6 +332,7 @@ export default function App() {
     setProfile(user);
     setViewMode(user.defaultView);
     setAppDateFormatMode(user.preferences?.dateFormat || 'locale');
+    setAppLanguageMode(user.preferences?.language || 'en');
     setActivePage(user.preferences?.homePage || 'drive');
     setCurrentFolderId(null);
     await loadWorkspace(user.id);
@@ -552,16 +582,91 @@ export default function App() {
 
   const handleShareFolder = async (folder: CloudFolder) => {
     if (!profile) return;
-    const share = await cloudClient.createShareLink(profile.id, { folderId: folder.id });
-    setShareModalData({ share, name: folder.name });
-    await loadWorkspace(profile.id);
+    setErrorBanner(null);
+    const existing = shares.find((s) => s.folderId === folder.id);
+    if (existing) {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => {});
+      }
+      setShareModalData({ share: existing, name: folder.name, itemType: 'folder' });
+      return;
+    }
+
+    setCreatingShare(true);
+    try {
+      const share = await cloudClient.createShareLink(profile.id, {
+        folderId: folder.id,
+        itemName: folder.name,
+        itemType: 'folder',
+        itemSizeBytes: folder.computedSizeBytes || 0,
+      });
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => {});
+      }
+      setShareModalData({ share, name: folder.name, itemType: 'folder' });
+      void loadWorkspace(profile.id);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to create share link');
+    } finally {
+      setCreatingShare(false);
+    }
   };
 
   const handleShareFile = async (file: CloudFile) => {
     if (!profile) return;
-    const share = await cloudClient.createShareLink(profile.id, { fileId: file.id });
-    setShareModalData({ share, name: getDisplayFileName(file) });
-    await loadWorkspace(profile.id);
+    setErrorBanner(null);
+    const displayName = getDisplayFileName(file);
+    const existing = shares.find((s) => s.fileId === file.id);
+    if (existing) {
+      let resolvedExisting = existing;
+      const existingIsPrivate =
+        !existing.signedUrl ||
+        isPrivatePreviewOrigin(existing.signedUrl.replace(/^https?:\/\//i, '').split('/')[0]);
+      if (isPrivatePreviewOrigin() && existingIsPrivate && file.storagePath) {
+        setCreatingShare(true);
+        try {
+          const freshSigned = await cloudClient.getFileShareSignedUrl(file.storagePath);
+          if (freshSigned) {
+            resolvedExisting = { ...existing, signedUrl: freshSigned };
+          }
+        } finally {
+          setCreatingShare(false);
+        }
+      }
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => {});
+      }
+      setShareModalData({
+        share: resolvedExisting,
+        name: displayName,
+        itemType: file.category || 'other',
+      });
+      return;
+    }
+
+    setCreatingShare(true);
+    try {
+      const share = await cloudClient.createShareLink(profile.id, {
+        fileId: file.id,
+        storagePath: file.storagePath,
+        itemName: displayName,
+        itemType: file.category || 'other',
+        itemSizeBytes: file.sizeBytes || 0,
+      });
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => {});
+      }
+      setShareModalData({
+        share,
+        name: displayName,
+        itemType: file.category || 'other',
+      });
+      void loadWorkspace(profile.id);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to create share link');
+    } finally {
+      setCreatingShare(false);
+    }
   };
 
   const handleDownloadFile = async (file: CloudFile) => {
@@ -657,6 +762,7 @@ export default function App() {
         profile={profile}
         usedBytes={usedBytes}
         onOpenUpgrade={() => setUpgradeOpen(true)}
+        onOpenLanguage={() => setLanguageModalOpen(true)}
         hideDesktop={activePage === 'home' || activePage === 'settings'}
         folders={folders}
         currentFolderId={currentFolderId}
@@ -721,13 +827,19 @@ export default function App() {
           }}
         />
 
+        {creatingShare && (
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[90] px-4 py-2 rounded-[6px] bg-[#242424] border border-[#3A3A3A] text-white text-[13px] font-medium shadow-2xl pointer-events-none">
+            Creating share link...
+          </div>
+        )}
+
         {errorBanner && (
-          <div className="mx-4 md:mx-6 mb-2 px-4 py-2.5 rounded-[4px] bg-[#D91B23]/15 border border-[#D91B23]/40 text-[#FCA5A5] text-[13px] flex items-center justify-between gap-3">
-            <span>{errorBanner}</span>
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[95] w-[calc(100%-2rem)] max-w-lg px-4 py-3 rounded-[6px] bg-[#2A1215] border border-[#D91B23]/60 text-[#FCA5A5] text-[13px] shadow-2xl flex items-center justify-between gap-3">
+            <span className="min-w-0 break-words">{errorBanner}</span>
             <button
               type="button"
               onClick={() => setErrorBanner(null)}
-              className="text-white/80 hover:text-white text-xs font-medium"
+              className="text-white/90 hover:text-white text-xs font-semibold shrink-0"
             >
               Dismiss
             </button>
@@ -952,16 +1064,30 @@ export default function App() {
             files={files}
             folders={folders}
             searchQuery={searchQuery}
+            publicAppUrl={publicConfig.publicAppUrl}
             onTogglePublic={async (share) => {
-              await cloudClient.updateShareLink(share.id, { isPublic: !share.isPublic });
-              await loadWorkspace(profile.id);
+              try {
+                await cloudClient.updateShareLink(share.id, { isPublic: !share.isPublic });
+                await loadWorkspace(profile.id);
+              } catch (err) {
+                setErrorBanner(
+                  err instanceof Error ? err.message : 'Unable to update share link'
+                );
+              }
             }}
             onRevokeShare={async (id) => {
-              await cloudClient.deleteShareLink(id);
-              await loadWorkspace(profile.id);
+              try {
+                await cloudClient.deleteShareLink(id);
+                await loadWorkspace(profile.id);
+              } catch (err) {
+                setErrorBanner(
+                  err instanceof Error ? err.message : 'Unable to revoke share link'
+                );
+              }
             }}
             onShareFolder={handleShareFolder}
             onShareFile={handleShareFile}
+            onOpenShare={handleOpenShareToken}
           />
         )}
 
@@ -1132,6 +1258,7 @@ export default function App() {
               setProfile(updated);
               setViewMode(updated.defaultView);
               setAppDateFormatMode(updated.preferences?.dateFormat || 'locale');
+              setAppLanguageMode(updated.preferences?.language || 'en');
             }}
             onSignOut={handleSignOut}
           />
@@ -1182,12 +1309,6 @@ export default function App() {
         onSubmit={handleRenameSubmit}
       />
 
-      <ShareModal
-        share={shareModalData?.share || null}
-        itemName={shareModalData?.name || ''}
-        onClose={() => setShareModalData(null)}
-      />
-
       <FilePreviewModal
         file={
           previewFile
@@ -1207,6 +1328,42 @@ export default function App() {
             file,
           })
         }
+      />
+
+      <ShareModal
+        share={
+          shareModalData
+            ? (() => {
+                const live = shares.find((s) => s.id === shareModalData.share.id);
+                if (!live) return shareModalData.share;
+                const liveSignedIsPrivate =
+                  !live.signedUrl ||
+                  isPrivatePreviewOrigin(live.signedUrl.replace(/^https?:\/\//i, '').split('/')[0]);
+                return {
+                  ...live,
+                  signedUrl: !liveSignedIsPrivate
+                    ? live.signedUrl
+                    : shareModalData.share.signedUrl || live.signedUrl,
+                };
+              })()
+            : null
+        }
+        itemName={shareModalData?.name || ''}
+        itemType={shareModalData?.itemType || 'other'}
+        publicAppUrl={publicConfig.publicAppUrl}
+        onTogglePublic={async (share) => {
+          await cloudClient.updateShareLink(share.id, { isPublic: !share.isPublic });
+          await loadWorkspace(profile.id);
+        }}
+        onRevokeShare={async (id) => {
+          await cloudClient.deleteShareLink(id);
+          await loadWorkspace(profile.id);
+        }}
+        onOpenShare={(token) => {
+          setPreviewFile(null);
+          handleOpenShareToken(token);
+        }}
+        onClose={() => setShareModalData(null)}
       />
 
       <CollectionPickerModal
@@ -1243,6 +1400,25 @@ export default function App() {
         onSelectPlan={async (planName) => {
           const updated = await cloudClient.updateProfile(profile.id, { planName });
           setProfile(updated);
+        }}
+      />
+
+      <LanguageModal
+        open={languageModalOpen}
+        selectedLanguage={profile.preferences?.language || 'en'}
+        onClose={() => setLanguageModalOpen(false)}
+        onSelectLanguage={async (code) => {
+          setAppLanguageMode(code);
+          try {
+            const updated = await cloudClient.updatePreferences(
+              profile.id,
+              { language: code },
+              profile.email
+            );
+            setProfile(updated);
+          } catch (err) {
+            setErrorBanner(err instanceof Error ? err.message : 'Unable to save language');
+          }
         }}
       />
     </div>

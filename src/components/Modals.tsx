@@ -1,28 +1,42 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   ArrowLeft,
   ArrowRight,
+  BarChart2,
   Check,
   CircleArrowDown,
   Copy,
   Download,
   ExternalLink,
+  Eye,
   Folder,
+  Globe,
   HardDrive,
   Heart,
   Image as ImageIcon,
   ImagePlus,
   Info,
   Link2,
+  Lock,
   Maximize,
   Minimize,
   MoreHorizontal,
   Pause,
   Play,
+  QrCode,
   Trash2,
   X,
 } from 'lucide-react';
-import { Album, CloudFile, CloudFolder, Playlist, SharedLink, UserProfile } from '../types/cloud';
+import {
+  Album,
+  CloudFile,
+  CloudFolder,
+  FileCategory,
+  Playlist,
+  SharedLink,
+  UserProfile,
+} from '../types/cloud';
 import { formatBytes, formatCategoryLabel, formatDateTime } from '../lib/format';
 import { cloudClient } from '../lib/cloudClient';
 import {
@@ -33,6 +47,8 @@ import {
 } from '../lib/trashUtils';
 import { FileTypeIcon, FolderGraphic } from './FileIcon';
 import { isHeicLikeFile, useResolvedImageUrl } from '../lib/heicPreview';
+import { copyTextToClipboard } from '../lib/clipboard';
+import { getPublicShareUrl } from '../lib/shareUrl';
 
 export { isHeicLikeFile };
 
@@ -181,70 +197,350 @@ export function RenameModal({
 export function ShareModal({
   share,
   itemName,
+  itemType = 'other',
+  publicAppUrl,
+  onTogglePublic,
+  onRevokeShare,
+  onOpenShare,
   onClose,
 }: {
   share: SharedLink | null;
   itemName: string;
+  itemType?: 'folder' | FileCategory;
+  publicAppUrl?: string | null;
+  onTogglePublic?: (share: SharedLink) => Promise<void>;
+  onRevokeShare?: (id: string) => Promise<void>;
+  onOpenShare?: (token: string) => void;
   onClose: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [createdToast, setCreatedToast] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const {
+    url: shareUrl,
+    isDirectSignedFallback,
+    isPrivatePreviewOnly,
+  } = share
+    ? getPublicShareUrl(share, publicAppUrl)
+    : { url: '', isDirectSignedFallback: false, isPrivatePreviewOnly: false };
+
+  useEffect(() => {
+    if (!share) {
+      setCopied(false);
+      setQrOpen(false);
+      setQrDataUrl('');
+      setSettingsOpen(false);
+      setSettingsError(null);
+      setCreatedToast(false);
+      return;
+    }
+    setCreatedToast(true);
+    const timer = window.setTimeout(() => setCreatedToast(false), 2600);
+    return () => window.clearTimeout(timer);
+  }, [share?.id]);
+
+  useEffect(() => {
+    if (!qrOpen || !shareUrl) return;
+    let active = true;
+    QRCode.toDataURL(shareUrl, {
+      width: 180,
+      margin: 2,
+      color: { dark: '#111111', light: '#FFFFFF' },
+    })
+      .then((dataUrl) => {
+        if (active) setQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [qrOpen, shareUrl]);
+
+  useEffect(() => {
+    if (!share) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [share, onClose]);
+
   if (!share) return null;
 
-  const url = `${window.location.origin}/?share=${encodeURIComponent(share.token)}`;
+  const isFolder = itemType === 'folder' || Boolean(share.folderId && !share.fileId);
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(url);
+    const ok = await copyTextToClipboard(shareUrl);
+    if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // ignore
+    } else {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+  };
+
+  const handleToggleVisibility = async () => {
+    if (!onTogglePublic) return;
+    setSettingsBusy(true);
+    setSettingsError(null);
+    try {
+      await onTogglePublic(share);
+    } catch (err) {
+      setSettingsError(err instanceof Error ? err.message : 'Unable to update link visibility');
+    } finally {
+      setSettingsBusy(false);
+    }
+  };
+
+  const handleRevoke = async () => {
+    if (!onRevokeShare) return;
+    setSettingsBusy(true);
+    setSettingsError(null);
+    try {
+      await onRevokeShare(share.id);
+      onClose();
+    } catch (err) {
+      setSettingsError(err instanceof Error ? err.message : 'Unable to revoke link');
+    } finally {
+      setSettingsBusy(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#1E1E1E] border border-[#323232] rounded-[8px] p-5">
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-[15px] font-bold text-white">Share link ready</h2>
-          <button type="button" onClick={onClose} className="text-[#8E8E8E] hover:text-white">
-            <X size={18} />
-          </button>
-        </div>
-        <p className="text-[13px] text-[#A3A3A3] mb-3 truncate">Sharing: {itemName}</p>
-        <div className="flex items-center gap-2 mb-4">
-          <input
-            type="text"
-            readOnly
-            value={url}
-            className="flex-1 min-w-0 h-[38px] px-3 bg-[#141414] border border-[#353535] rounded-[4px] text-[12.5px] text-[#E5E5E5] font-mono outline-none"
-          />
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="h-[38px] px-3.5 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0"
-          >
-            {copied ? <Check size={14} /> : <Copy size={14} />}
-            <span>{copied ? 'Copied' : 'Copy'}</span>
-          </button>
-        </div>
-        <div className="flex justify-between items-center">
-          <a
-            href={url}
-            className="text-[12.5px] text-[#4A90E2] hover:underline inline-flex items-center gap-1"
-          >
-            <span>Open link</span>
-            <ExternalLink size={12} />
-          </a>
+    <div
+      className="fixed inset-0 z-[70] bg-black/75 flex flex-col items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-[460px] max-h-[90dvh] overflow-y-auto bg-[#1F1F1F] border border-[#2E2E2E] rounded-[14px] p-5 sm:p-6 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="text-[18px] font-bold text-white tracking-tight">Share link</h2>
           <button
             type="button"
             onClick={onClose}
-            className="h-[34px] px-4 rounded-[4px] bg-[#2B2B2B] hover:bg-[#383838] text-white text-[13px] font-medium"
+            aria-label="Close share dialog"
+            className="p-1.5 -mr-1.5 rounded-full text-[#A3A3A3] hover:text-white hover:bg-white/10 transition-colors"
           >
-            Done
+            <X size={20} />
+          </button>
+        </div>
+
+        <div className="mt-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {isFolder ? (
+              <FolderGraphic variant="folder" size={20} />
+            ) : (
+              <FileTypeIcon
+                category={itemType}
+                name={itemName}
+                size={20}
+              />
+            )}
+            <span className="text-[14px] font-medium text-white truncate">{itemName}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen((v) => !v)}
+            className="text-[13.5px] font-semibold text-white underline underline-offset-2 hover:text-[#D4D4D4] whitespace-nowrap shrink-0"
+          >
+            {settingsOpen ? 'Hide settings' : 'Link settings'}
+          </button>
+        </div>
+
+        <div className="mt-4 bg-[#171717] border border-[#2C2C2C] rounded-[8px] overflow-hidden">
+          <div className="px-3.5 py-2.5 flex items-center gap-2">
+            <input
+              ref={inputRef}
+              type="text"
+              readOnly
+              value={shareUrl}
+              onClick={(e) => e.currentTarget.select()}
+              aria-label="Share link URL"
+              className="flex-1 min-w-0 bg-transparent text-[13px] text-[#E5E5E5] outline-none truncate"
+            />
+            <button
+              type="button"
+              onClick={handleCopy}
+              title="Copy link"
+              aria-label="Copy share link"
+              className="p-1.5 rounded-[4px] text-[#B3B3B3] hover:text-white hover:bg-[#262626] transition-colors shrink-0"
+            >
+              {copied ? <Check size={16} className="text-[#22C55E]" /> : <Copy size={16} />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setQrOpen((v) => !v)}
+              title="Show QR code"
+              aria-label="Toggle QR code"
+              className={`p-1.5 rounded-[4px] transition-colors shrink-0 ${
+                qrOpen
+                  ? 'text-white bg-[#2B2B2B]'
+                  : 'text-[#B3B3B3] hover:text-white hover:bg-[#262626]'
+              }`}
+            >
+              <QrCode size={16} />
+            </button>
+          </div>
+
+          <div className="border-t border-[#282828] px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[13px] min-w-0">
+              <span className="font-medium text-[#D4D4D4]">Link activity</span>
+              <span className="text-[#6E6E6E]">·</span>
+              <span className={share.isPublic ? 'text-[#22C55E]' : 'text-[#F59E0B]'}>
+                {share.isPublic ? 'Public' : 'Paused'}
+              </span>
+            </div>
+            <div className="flex items-center gap-3.5 text-[13px] text-[#B3B3B3] tabular-nums shrink-0">
+              <span className="inline-flex items-center gap-1.5" title="Link views">
+                <Eye size={16} />
+                <span>{share.viewCount}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen((v) => !v)}
+                title="Link settings"
+                aria-label="Toggle link settings"
+                className="text-[#B3B3B3] hover:text-white"
+              >
+                <BarChart2 size={16} />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {qrOpen && (
+          <div className="mt-3 p-3.5 rounded-[8px] bg-[#161616] border border-[#2B2B2B] flex items-center gap-4">
+            {qrDataUrl ? (
+              <img
+                src={qrDataUrl}
+                alt="QR code for share link"
+                className="w-[88px] h-[88px] rounded-[6px] bg-white p-1 shrink-0"
+              />
+            ) : (
+              <div className="w-[88px] h-[88px] rounded-[6px] bg-[#242424] shrink-0" />
+            )}
+            <div className="min-w-0">
+              <p className="text-[13.5px] font-semibold text-white">Scan QR code</p>
+              <p className="text-[12px] text-[#9A9A9A] mt-1 leading-relaxed">
+                Open this shared {isFolder ? 'folder' : 'file'} directly on another phone or browser.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {settingsOpen && (
+          <div className="mt-3 p-3.5 rounded-[8px] bg-[#161616] border border-[#2B2B2B] space-y-3">
+            {onTogglePublic && (
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[13px] font-medium text-white flex items-center gap-1.5">
+                    {share.isPublic ? <Globe size={14} className="text-[#22C55E]" /> : <Lock size={14} className="text-[#F59E0B]" />}
+                    <span>Public access</span>
+                  </p>
+                  <p className="text-[11.5px] text-[#8E8E8E] mt-0.5">
+                    {share.isPublic ? 'Anyone with the link can access' : 'Link is temporarily paused'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={settingsBusy}
+                  onClick={handleToggleVisibility}
+                  className="h-[32px] px-3 rounded-[4px] bg-[#282828] hover:bg-[#343434] disabled:opacity-50 text-white text-[12px] font-medium shrink-0"
+                >
+                  {share.isPublic ? 'Pause' : 'Enable'}
+                </button>
+              </div>
+            )}
+
+            {onRevokeShare && (
+              <div className="pt-2.5 border-t border-[#262626] flex items-center justify-between gap-3">
+                <span className="text-[12.5px] text-[#9A9A9A]">Disable permanently</span>
+                <button
+                  type="button"
+                  disabled={settingsBusy}
+                  onClick={handleRevoke}
+                  className="h-[32px] px-3 rounded-[4px] bg-[#D91B23]/15 hover:bg-[#D91B23]/25 disabled:opacity-50 text-[#F87171] text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0"
+                >
+                  <Trash2 size={13} />
+                  <span>Revoke link</span>
+                </button>
+              </div>
+            )}
+
+            {settingsError && (
+              <p className="text-[12px] text-[#FCA5A5]">{settingsError}</p>
+            )}
+          </div>
+        )}
+
+        <p
+          className={`mt-3.5 text-[13px] ${
+            share.isPublic ? 'text-[#3B82F6]' : 'text-[#F59E0B]'
+          }`}
+        >
+          {share.isPublic
+            ? 'Anyone with this link can view and download your content'
+            : 'This link is paused — enable public access in Link settings'}
+        </p>
+
+        {share.isPublic && isDirectSignedFallback && (
+          <p className="mt-1.5 text-[12px] text-[#9A9A9A] leading-snug">
+            Using public 7-day direct file link so WhatsApp/external visitors avoid preview login errors.
+          </p>
+        )}
+
+        {share.isPublic && isPrivatePreviewOnly && (
+          <p className="mt-1.5 text-[12px] text-[#F59E0B] leading-snug">
+            Preview links (ais-dev) are private to your Google login. Publish the app or use your Render URL to share folder links externally.
+          </p>
+        )}
+
+        <div className="mt-6 flex items-center justify-between gap-3">
+          <a
+            href={shareUrl}
+            onClick={(e) => {
+              if (onOpenShare) {
+                e.preventDefault();
+                onClose();
+                onOpenShare(share.token);
+              }
+            }}
+            className="text-[13px] font-medium text-[#D4D4D4] hover:text-white inline-flex items-center gap-1.5"
+          >
+            <span>Open link</span>
+            <ExternalLink size={13} />
+          </a>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="h-[40px] px-5 rounded-[6px] bg-white hover:bg-[#E5E5E5] text-[#141414] text-[14px] font-semibold inline-flex items-center justify-center gap-2 shrink-0"
+          >
+            {copied ? <Check size={15} /> : null}
+            <span>{copied ? 'Copied!' : 'Copy link'}</span>
           </button>
         </div>
       </div>
+
+      {createdToast && (
+        <div className="mt-4 px-4 py-2 rounded-[6px] bg-[#262626]/95 border border-[#383838] text-[#E5E5E5] text-[12.5px] shadow-xl pointer-events-none">
+          1 link created
+        </div>
+      )}
     </div>
   );
 }
@@ -283,6 +579,7 @@ export function FilePreviewModal({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [shareBusy, setShareBusy] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLDivElement>(null);
@@ -514,10 +811,18 @@ export function FilePreviewModal({
           {onShareFile && (
             <button
               type="button"
-              onClick={() => onShareFile(file)}
+              disabled={shareBusy}
+              onClick={async () => {
+                setShareBusy(true);
+                try {
+                  await onShareFile(file);
+                } finally {
+                  setShareBusy(false);
+                }
+              }}
               title="Get share link"
               aria-label="Get share link"
-              className="p-2 rounded-full text-[#E5E5E5] hover:text-white hover:bg-white/10 transition-colors"
+              className="p-2 rounded-full text-[#E5E5E5] hover:text-white hover:bg-white/10 disabled:opacity-50 transition-colors"
             >
               <Link2 size={19} strokeWidth={1.75} />
             </button>
