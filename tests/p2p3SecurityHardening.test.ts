@@ -4,11 +4,16 @@ import path from 'node:path';
 import test from 'node:test';
 import { executeAccountDeletion, type AccountDeletionAdminClient } from '../src/lib/accountDeletion.ts';
 import { validateAvatarObjectPath } from '../src/lib/avatarPath.ts';
-import { DevicePairingStore } from '../src/lib/devicePairing.ts';
+import {
+  PersistentDevicePairingService,
+  type AtomicConfirmOutcome,
+  type PairingPersistenceBackend,
+  type PersistedPairingChallenge,
+} from '../src/lib/devicePairing.ts';
 import { isMissingTableOrColumnError, sanitizeSupabaseError } from '../src/lib/errorSanitizer.ts';
 import { validateStrongPassword } from '../src/lib/passwordPolicy.ts';
-import { createRateLimiter, extractClientIp } from '../src/lib/rateLimit.ts';
-import { generateSecureShareToken } from '../src/lib/shareToken.ts';
+import { createRateLimiter, extractClientIp, type RateLimitStore } from '../src/lib/rateLimit.ts';
+import { generateSecureShareToken, hashShareToken } from '../src/lib/shareToken.ts';
 
 const ALICE_UID = '11111111-1111-4111-8111-111111111111';
 const BOB_UID = '22222222-2222-4222-8222-222222222222';
@@ -35,6 +40,10 @@ function createMockAccountAdmin(options?: {
   ]);
 
   const tables: Record<string, Array<Record<string, unknown>>> = {
+    device_pairing_challenges: [
+      { id: 'dp-alice', user_id: ALICE_UID, code: 'AAAA-BBBB', token_hash: 'hash-a' },
+      { id: 'dp-bob', user_id: BOB_UID, code: 'CCCC-DDDD', token_hash: 'hash-b' },
+    ],
     user_contacts: [
       { id: 'c-alice', user_id: ALICE_UID, name: 'Contact', email: 'c@example.com' },
       { id: 'c-bob', user_id: BOB_UID, name: 'Bob Contact', email: 'bc@example.com' },
@@ -48,8 +57,8 @@ function createMockAccountAdmin(options?: {
       { id: 'd-bob', user_id: BOB_UID, name: 'Bob Phone' },
     ],
     shared_links: [
-      { id: 's-alice', user_id: ALICE_UID, token: 'tok-a' },
-      { id: 's-bob', user_id: BOB_UID, token: 'tok-b' },
+      { id: 's-alice', user_id: ALICE_UID, token_hash: 'tok-hash-a' },
+      { id: 's-bob', user_id: BOB_UID, token_hash: 'tok-hash-b' },
     ],
     album_items: [
       { id: 'ai-alice', user_id: ALICE_UID },
@@ -70,7 +79,6 @@ function createMockAccountAdmin(options?: {
     files: [
       { id: 'f-alice', user_id: ALICE_UID, storage_path: `${ALICE_UID}/doc1.pdf` },
       { id: 'f-alice-ext', user_id: ALICE_UID, storage_path: `${ALICE_UID}/extra.jpg` },
-      // Even if a malicious row tried referencing Bob's path, deletion must ignore non-owned paths
       { id: 'f-alice-bad', user_id: ALICE_UID, storage_path: `${BOB_UID}/bob-secret.pdf` },
       { id: 'f-bob', user_id: BOB_UID, storage_path: `${BOB_UID}/bob-secret.pdf` },
     ],
@@ -110,6 +118,12 @@ function createMockAccountAdmin(options?: {
                 error: { message: `simulated delete failure on ${table}` },
               });
             }
+            if (!(table in tables)) {
+              return Promise.resolve({
+                data: null,
+                error: { message: `Could not find the table 'public.${table}' in the schema cache` },
+              });
+            }
             const existing = tables[table] || [];
             const remaining = existing.filter(
               (row) => !filters.every((f) => row[f.col] === f.val)
@@ -120,12 +134,25 @@ function createMockAccountAdmin(options?: {
           return builder;
         },
         maybeSingle() {
+          if (!(table in tables)) {
+            return Promise.resolve({
+              data: null,
+              error: { message: `Could not find the table 'public.${table}' in the schema cache` },
+            });
+          }
           const rows = (tables[table] || []).filter((row) =>
             filters.every((f) => row[f.col] === f.val)
           );
           return Promise.resolve({ data: rows[0] ? { ...rows[0] } : null, error: null });
         },
-        then(resolve: (val: { data: Array<Record<string, unknown>>; error: null }) => void) {
+        then(resolve: (val: { data: Array<Record<string, unknown>> | null; error: { message: string } | null }) => void) {
+          if (!(table in tables)) {
+            resolve({
+              data: null,
+              error: { message: `Could not find the table 'public.${table}' in the schema cache` },
+            });
+            return;
+          }
           const rows = (tables[table] || []).filter((row) =>
             filters.every((f) => row[f.col] === f.val)
           );
@@ -166,14 +193,83 @@ function createMockAccountAdmin(options?: {
   return { adminClient, tables, removedPaths, deletedAuthUsers };
 }
 
-test('P2: DELETE /api/account deletes only authenticated user data after confirmation and password re-auth', async () => {
+function createMockPairingBackend(nowFn: () => number) {
+  const challenges = new Map<string, PersistedPairingChallenge>();
+  const savedDevices: Array<{ userId: string; device: Record<string, unknown> }> = [];
+
+  const backend: PairingPersistenceBackend = {
+    async createChallenge(record) {
+      challenges.set(record.code, { ...record });
+    },
+    async getChallengeByCode(code) {
+      const found = challenges.get(code.toUpperCase());
+      return found ? { ...found } : null;
+    },
+    async confirmChallengeAtomic(params): Promise<AtomicConfirmOutcome> {
+      const row = challenges.get(params.code.toUpperCase());
+      if (!row) return { outcome: 'not_found' };
+      if (row.userId !== params.userId) return { outcome: 'forbidden_owner', expiresAt: row.expiresAt };
+      if (row.consumedAt) return { outcome: 'already_consumed', expiresAt: row.expiresAt };
+      if (new Date(row.expiresAt).getTime() <= nowFn()) {
+        return { outcome: 'expired', expiresAt: row.expiresAt };
+      }
+      if (row.tokenHash !== params.tokenHash) {
+        return { outcome: 'invalid_token', expiresAt: row.expiresAt };
+      }
+      row.consumedAt = new Date(nowFn()).toISOString();
+      row.pairedDevice = params.pairedDevice;
+      return {
+        outcome: 'confirmed',
+        expiresAt: row.expiresAt,
+        pairedDevice: params.pairedDevice,
+      };
+    },
+    async savePairedDevice(userId, device) {
+      savedDevices.push({ userId, device });
+    },
+  };
+
+  return { backend, challenges, savedDevices };
+}
+
+function createSharedMockRateLimitStore(nowFn: () => number): RateLimitStore {
+  const buckets = new Map<string, { count: number; resetAtMs: number }>();
+  return {
+    async consume(bucketKey, windowMs, maxRequests) {
+      const now = nowFn();
+      const existing = buckets.get(bucketKey);
+      if (!existing || existing.resetAtMs <= now) {
+        const next = { count: 1, resetAtMs: now + windowMs };
+        buckets.set(bucketKey, next);
+        return {
+          allowed: next.count <= maxRequests,
+          currentCount: next.count,
+          remaining: Math.max(0, maxRequests - next.count),
+          resetAtMs: next.resetAtMs,
+        };
+      }
+      existing.count += 1;
+      return {
+        allowed: existing.count <= maxRequests,
+        currentCount: existing.count,
+        remaining: Math.max(0, maxRequests - existing.count),
+        resetAtMs: existing.resetAtMs,
+      };
+    },
+  };
+}
+
+test('P2: DELETE /api/account deletes only authenticated user data after recent auth, confirmation, and password re-auth', async () => {
   const { adminClient, tables, removedPaths, deletedAuthUsers } = createMockAccountAdmin();
+  const nowSec = Math.floor(Date.now() / 1000);
 
   const res = await executeAccountDeletion({
     uid: ALICE_UID,
     email: 'alice@example.com',
     confirmation: 'delete',
     password: 'Correct!Password123',
+    tokenIssuedAtSec: nowSec - 10,
+    recentAuthMaxAgeSeconds: 900,
     storageBucket: BUCKET,
     adminClient,
     verifyPassword: async (_email, password) =>
@@ -184,13 +280,11 @@ test('P2: DELETE /api/account deletes only authenticated user data after confirm
   assert.equal(res.status, 200);
   assert.equal(res.deleted, true);
 
-  // Alice's owned objects were deleted, and Bob's path (even if injected in Alice's row) was NEVER passed to remove()
   assert.ok(removedPaths.includes(`${ALICE_UID}/doc1.pdf`));
   assert.ok(removedPaths.includes(`${ALICE_UID}/extra.jpg`));
   assert.ok(removedPaths.includes(`${ALICE_UID}/avatars/1700000-pic.png`));
   assert.ok(!removedPaths.some((p) => p.includes(BOB_UID)));
 
-  // Every table retains Bob's rows and purged Alice's rows
   for (const [tableName, rows] of Object.entries(tables)) {
     const ownerKey = tableName === 'profiles' ? 'id' : 'user_id';
     assert.equal(
@@ -208,16 +302,18 @@ test('P2: DELETE /api/account deletes only authenticated user data after confirm
   assert.deepEqual(deletedAuthUsers, [ALICE_UID]);
 });
 
-test('P2: Account deletion enforces auth, confirmation, re-auth, cross-user protection, and safe partial failure abort', async () => {
+test('P2: Account deletion enforces auth, recent iat, confirmation, re-auth, cross-user protection, and safe partial failure abort', async () => {
   const baseMock = createMockAccountAdmin();
+  const nowSec = Math.floor(Date.now() / 1000);
 
-  // Cross-user bodyUserId mismatch
   const crossUser = await executeAccountDeletion({
     uid: ALICE_UID,
     email: 'alice@example.com',
     bodyUserId: BOB_UID,
     confirmation: 'DELETE',
     password: 'Correct!Password123',
+    tokenIssuedAtSec: nowSec - 5,
+    recentAuthMaxAgeSeconds: 900,
     storageBucket: BUCKET,
     adminClient: baseMock.adminClient,
     verifyPassword: async () => ({ ok: true, userId: ALICE_UID }),
@@ -226,12 +322,13 @@ test('P2: Account deletion enforces auth, confirmation, re-auth, cross-user prot
   assert.equal(crossUser.status, 403);
   assert.equal(baseMock.deletedAuthUsers.length, 0);
 
-  // Missing confirmation
   const badConfirm = await executeAccountDeletion({
     uid: ALICE_UID,
     email: 'alice@example.com',
     confirmation: 'YES',
     password: 'Correct!Password123',
+    tokenIssuedAtSec: nowSec - 5,
+    recentAuthMaxAgeSeconds: 900,
     storageBucket: BUCKET,
     adminClient: baseMock.adminClient,
     verifyPassword: async () => ({ ok: true, userId: ALICE_UID }),
@@ -239,12 +336,27 @@ test('P2: Account deletion enforces auth, confirmation, re-auth, cross-user prot
   assert.equal(badConfirm.ok, false);
   assert.equal(badConfirm.status, 400);
 
-  // Failed password re-authentication
+  const staleSession = await executeAccountDeletion({
+    uid: ALICE_UID,
+    email: 'alice@example.com',
+    confirmation: 'DELETE',
+    password: 'Correct!Password123',
+    tokenIssuedAtSec: nowSec - 3600,
+    recentAuthMaxAgeSeconds: 900,
+    storageBucket: BUCKET,
+    adminClient: baseMock.adminClient,
+    verifyPassword: async () => ({ ok: true, userId: ALICE_UID }),
+  });
+  assert.equal(staleSession.ok, false);
+  assert.equal(staleSession.status, 401);
+
   const badPassword = await executeAccountDeletion({
     uid: ALICE_UID,
     email: 'alice@example.com',
     confirmation: 'DELETE',
     password: 'WrongPassword!',
+    tokenIssuedAtSec: nowSec - 5,
+    recentAuthMaxAgeSeconds: 900,
     storageBucket: BUCKET,
     adminClient: baseMock.adminClient,
     verifyPassword: async () => ({ ok: false }),
@@ -252,13 +364,14 @@ test('P2: Account deletion enforces auth, confirmation, re-auth, cross-user prot
   assert.equal(badPassword.ok, false);
   assert.equal(badPassword.status, 401);
 
-  // Storage failure must abort BEFORE deleting DB records or auth user
   const storageFailMock = createMockAccountAdmin({ failStorageRemove: true });
   const storageFail = await executeAccountDeletion({
     uid: ALICE_UID,
     email: 'alice@example.com',
     confirmation: 'DELETE',
     password: 'Correct!Password123',
+    tokenIssuedAtSec: nowSec - 5,
+    recentAuthMaxAgeSeconds: 900,
     storageBucket: BUCKET,
     adminClient: storageFailMock.adminClient,
     verifyPassword: async () => ({ ok: true, userId: ALICE_UID }),
@@ -269,13 +382,14 @@ test('P2: Account deletion enforces auth, confirmation, re-auth, cross-user prot
   assert.equal(storageFailMock.tables.files.filter((r) => r.user_id === ALICE_UID).length, 3);
   assert.equal(storageFailMock.deletedAuthUsers.length, 0);
 
-  // Database failure must abort BEFORE calling deleteUser(uid)
   const dbFailMock = createMockAccountAdmin({ failTableDelete: 'files' });
   const dbFail = await executeAccountDeletion({
     uid: ALICE_UID,
     email: 'alice@example.com',
     confirmation: 'DELETE',
     password: 'Correct!Password123',
+    tokenIssuedAtSec: nowSec - 5,
+    recentAuthMaxAgeSeconds: 900,
     storageBucket: BUCKET,
     adminClient: dbFailMock.adminClient,
     verifyPassword: async () => ({ ok: true, userId: ALICE_UID }),
@@ -286,40 +400,50 @@ test('P2: Account deletion enforces auth, confirmation, re-auth, cross-user prot
   assert.equal(dbFailMock.deletedAuthUsers.length, 0);
 });
 
-test('P2: DevicePairingStore requires mandatory token, enforces ownership, expiration, and single-use', () => {
-  const store = new DevicePairingStore();
-  const t0 = 1_700_000_000_000;
-  const challenge = store.createChallenge(ALICE_UID, t0);
+test('P2: PersistentDevicePairingService requires mandatory token_hash, enforces ownership, expiration, and atomic single-use', async () => {
+  let currentNow = 1_700_000_000_000;
+  const { backend, challenges, savedDevices } = createMockPairingBackend(() => currentNow);
+  const service = new PersistentDevicePairingService(backend);
 
-  // Missing token -> 400
-  const missingTok = store.confirmChallenge(
+  const challenge = await service.createChallenge(ALICE_UID, currentNow);
+  assert.equal(challenge.ok, true);
+  if (!challenge.ok) return;
+
+  // Verify persisted record stores SHA-256 hash only, never plaintext token
+  const persisted = challenges.get(challenge.code);
+  assert.ok(persisted);
+  assert.equal(persisted.tokenHash, await hashShareToken(challenge.token));
+  assert.notEqual(persisted.tokenHash, challenge.token);
+
+  const missingTok = await service.confirmChallenge(
     ALICE_UID,
     { code: challenge.code, deviceName: 'Pixel 9' },
-    t0 + 1000
+    currentNow + 1000
   );
   assert.equal(missingTok.ok, false);
   assert.equal(missingTok.status, 400);
 
-  // Wrong token -> 403
-  const wrongTok = store.confirmChallenge(
+  const wrongTok = await service.confirmChallenge(
     ALICE_UID,
     { code: challenge.code, token: 'wrong-token', deviceName: 'Pixel 9' },
-    t0 + 1000
+    currentNow + 1000
   );
   assert.equal(wrongTok.ok, false);
   assert.equal(wrongTok.status, 403);
 
-  // Cross-user attempt even with valid token -> 403
-  const crossUser = store.confirmChallenge(
+  const crossUserConfirm = await service.confirmChallenge(
     BOB_UID,
     { code: challenge.code, token: challenge.token, deviceName: 'Pixel 9' },
-    t0 + 1000
+    currentNow + 1000
   );
-  assert.equal(crossUser.ok, false);
-  assert.equal(crossUser.status, 403);
+  assert.equal(crossUserConfirm.ok, false);
+  assert.equal(crossUserConfirm.status, 403);
 
-  // Valid confirmation -> 200 and masks deviceIdentifier
-  const okRes = store.confirmChallenge(
+  const crossUserStatus = await service.getChallengeStatus(BOB_UID, challenge.code, currentNow + 1000);
+  assert.equal(crossUserStatus.ok, false);
+  assert.equal(crossUserStatus.status, 403);
+
+  const okRes = await service.confirmChallenge(
     ALICE_UID,
     {
       code: challenge.code,
@@ -329,51 +453,54 @@ test('P2: DevicePairingStore requires mandatory token, enforces ownership, expir
       androidVersion: '15',
       deviceIdentifier: '1234567890ABCDEF',
     },
-    t0 + 2000
+    currentNow + 2000
   );
   assert.equal(okRes.ok, true);
   if (okRes.ok) {
     assert.equal(okRes.device.name, 'Pixel 9');
     assert.equal(okRes.device.deviceIdentifier, '1234…CDEF');
   }
+  assert.equal(savedDevices.length, 1);
 
-  // Replay attempt -> 409
-  const replay = store.confirmChallenge(
+  const replay = await service.confirmChallenge(
     ALICE_UID,
     { code: challenge.code, token: challenge.token, deviceName: 'Pixel 9' },
-    t0 + 3000
+    currentNow + 3000
   );
   assert.equal(replay.ok, false);
   assert.equal(replay.status, 409);
 
-  // Expired challenge is rejected (404 after prune)
-  const expChallenge = store.createChallenge(ALICE_UID, t0);
-  const expired = store.confirmChallenge(
+  const expChallenge = await service.createChallenge(ALICE_UID, currentNow);
+  assert.equal(expChallenge.ok, true);
+  if (!expChallenge.ok) return;
+  currentNow += 11 * 60 * 1000;
+  const expired = await service.confirmChallenge(
     ALICE_UID,
     { code: expChallenge.code, token: expChallenge.token, deviceName: 'Pixel 9' },
-    t0 + 11 * 60 * 1000
+    currentNow
   );
   assert.equal(expired.ok, false);
-  assert.equal(expired.status, 404);
+  assert.equal(expired.status, 410);
 });
 
-test('P2: Rate limiter enforces limits, sets headers, isolates IPs, and resets after windowMs', () => {
+test('P2: Persistent Rate limiter enforces limits, sets headers, isolates IPs, and resets after windowMs', async () => {
   let currentNow = 10_000;
+  const store = createSharedMockRateLimitStore(() => currentNow);
   const limiter = createRateLimiter({
     windowMs: 60_000,
     maxRequests: 2,
     keyPrefix: 'test-route',
-    now: () => currentNow,
+    store,
   });
 
-  const invoke = (ip: string) => {
+  const invoke = async (ip: string) => {
     const headers: Record<string, string> = {};
     let statusCode = 200;
     let body: unknown = null;
     let nextCalled = false;
 
     const req: any = {
-      headers: { 'x-forwarded-for': ip },
+      headers: {},
       ip,
       socket: { remoteAddress: ip },
     };
@@ -390,34 +517,39 @@ test('P2: Rate limiter enforces limits, sets headers, isolates IPs, and resets a
         return res;
       },
     };
-    limiter(req, res, () => {
+    await limiter(req, res, () => {
       nextCalled = true;
     });
     return { headers, statusCode, body, nextCalled };
   };
 
-  assert.equal(extractClientIp({ headers: { 'x-forwarded-for': '203.0.113.9, 10.0.0.1' } } as any), '203.0.113.9');
+  assert.equal(
+    extractClientIp({
+      ip: '203.0.113.9',
+      headers: { 'x-forwarded-for': '198.51.100.250' },
+      socket: { remoteAddress: '10.0.0.1' },
+    } as any),
+    '203.0.113.9'
+  );
 
-  const r1 = invoke('198.51.100.1');
+  const r1 = await invoke('198.51.100.1');
   assert.equal(r1.nextCalled, true);
   assert.equal(r1.headers['X-RateLimit-Remaining'], '1');
 
-  const r2 = invoke('198.51.100.1');
+  const r2 = await invoke('198.51.100.1');
   assert.equal(r2.nextCalled, true);
   assert.equal(r2.headers['X-RateLimit-Remaining'], '0');
 
-  const r3 = invoke('198.51.100.1');
+  const r3 = await invoke('198.51.100.1');
   assert.equal(r3.nextCalled, false);
   assert.equal(r3.statusCode, 429);
   assert.ok(Number(r3.headers['Retry-After']) >= 1);
 
-  // Separate client IP is unaffected
-  const otherIp = invoke('198.51.100.2');
+  const otherIp = await invoke('198.51.100.2');
   assert.equal(otherIp.nextCalled, true);
 
-  // Window reset restores quota
   currentNow += 61_000;
-  const rAfterReset = invoke('198.51.100.1');
+  const rAfterReset = await invoke('198.51.100.1');
   assert.equal(rAfterReset.nextCalled, true);
 });
 
@@ -438,11 +570,9 @@ test('P2 & P3: Strong password policy, CSPRNG >=128-bit share tokens, avatar val
   }
   assert.equal(tokens.size, 50);
 
-  // Ensure Math.random is never used for token generation in shareToken.ts
   const shareTokenSource = fs.readFileSync(path.resolve('src/lib/shareToken.ts'), 'utf8');
   assert.equal(shareTokenSource.includes('Math.random'), false);
 
-  // Avatar path defense-in-depth validation
   assert.equal(validateAvatarObjectPath(ALICE_UID, `${ALICE_UID}/avatars/pic.png`).valid, true);
   assert.equal(validateAvatarObjectPath(ALICE_UID, `${BOB_UID}/avatars/pic.png`).valid, false);
   assert.equal(validateAvatarObjectPath(ALICE_UID, `${ALICE_UID}/docs/pic.png`).valid, false);
@@ -450,7 +580,6 @@ test('P2 & P3: Strong password policy, CSPRNG >=128-bit share tokens, avatar val
   assert.equal(validateAvatarObjectPath(ALICE_UID, `${ALICE_UID}/avatars/%2e%2e/doc.pdf`).valid, false);
   assert.equal(validateAvatarObjectPath(ALICE_UID, 'https://evil.test/avatar.png').valid, false);
 
-  // Error sanitization strips SQL/PostgREST details while keeping friendly auth guidance
   assert.equal(
     sanitizeSupabaseError('new row violates row-level security policy for table "files"', 'Safe fallback'),
     'Safe fallback'
@@ -466,21 +595,26 @@ test('P2 & P3: Strong password policy, CSPRNG >=128-bit share tokens, avatar val
   );
 });
 
-test('P2: SQL schema & migration include Storage UPDATE WITH CHECK, ownership path locks, and RLS tables', () => {
+test('P2: SQL schema & migration 02 enforce Storage UPDATE WITH CHECK, privileged-column triggers, hashed tokens, and RLS tables', () => {
   const schemaSql = fs.readFileSync(path.resolve('supabase/schema.sql'), 'utf8');
-  const migrationSql = fs.readFileSync(
-    path.resolve('supabase/migrations/20261212_p2_p3_security_hardening.sql'),
+  const migration02Sql = fs.readFileSync(
+    path.resolve('supabase/migrations/20261212_02_comprehensive_security_hardening.sql'),
     'utf8'
   );
 
-  for (const sql of [schemaSql, migrationSql]) {
+  for (const sql of [schemaSql, migration02Sql]) {
     assert.match(sql, /create policy "Storage: update own kadam-cloud-files"[\s\S]*?with check\s*\(/i);
-    assert.match(sql, /owner = auth\.uid\(\)/i);
-    assert.match(sql, /coalesce\(owner_id, auth\.uid\(\)::text\) = auth\.uid\(\)::text/i);
+    assert.match(sql, /protect_profile_privileged_fields/i);
+    assert.match(sql, /protect_shared_link_columns/i);
+    assert.match(sql, /enforce_immutable_user_id/i);
+    assert.match(sql, /confirm_device_pairing/i);
+    assert.match(sql, /consume_rate_limit/i);
+    assert.match(sql, /increment_share_view_count/i);
     assert.match(sql, /create table if not exists public\.user_contacts/i);
     assert.match(sql, /create table if not exists public\.user_notes/i);
     assert.match(sql, /create table if not exists public\.user_devices/i);
-    assert.match(sql, /birth_day text not null default ''/i);
+    assert.match(sql, /create table if not exists public\.device_pairing_challenges/i);
+    assert.match(sql, /create table if not exists public\.security_rate_limits/i);
     assert.match(sql, /split_part\(regexp_replace\(files\.storage_path/i);
   }
 });

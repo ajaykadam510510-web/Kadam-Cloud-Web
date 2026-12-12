@@ -200,8 +200,19 @@ export function SharedFilesView({
     enriched.length > 0 && enriched.every((item) => selectedIds.has(item.share.id));
   const someSelected = selectedIds.size > 0 && !allSelected;
 
+  const resolveShareToken = async (share: SharedLink): Promise<SharedLink> => {
+    if (share.token) return share;
+    const rotated = await cloudClient.rotateShareLinkToken(share.id);
+    return { ...share, token: rotated };
+  };
+
+  const openShareItem = async (share: SharedLink) => {
+    const resolved = await resolveShareToken(share);
+    onOpenShare?.(resolved.token);
+  };
+
   const copyShareUrl = async (share: SharedLink, file?: CloudFile) => {
-    let effectiveShare = share;
+    let effectiveShare = await resolveShareToken(share);
     const currentIsPrivate =
       !effectiveShare.signedUrl ||
       isPrivatePreviewOrigin(effectiveShare.signedUrl.replace(/^https?:\/\//i, '').split('/')[0]);
@@ -444,11 +455,11 @@ export function SharedFilesView({
               <a
                 href={getPublicShareUrl(mobileShareTarget.share, publicAppUrl).url}
                 onClick={(e) => {
-                  const token = mobileShareTarget.share.token;
+                  const target = mobileShareTarget.share;
                   setMobileShareTarget(null);
                   if (onOpenShare) {
                     e.preventDefault();
-                    onOpenShare(token);
+                    void openShareItem(target);
                   }
                 }}
                 className="w-full min-h-[50px] flex items-center gap-4 text-[15.5px] text-white active:bg-[#292929] rounded-[8px] px-2 -mx-2"
@@ -852,7 +863,7 @@ export function SharedFilesView({
                       <div className="relative aspect-[4/3] bg-[#161616] overflow-hidden">
                         <button
                           type="button"
-                          onClick={() => onOpenShare?.(share.token)}
+                          onClick={() => void openShareItem(share)}
                           className="w-full h-full block text-left"
                           title={`Open ${name}`}
                         >
@@ -934,7 +945,7 @@ export function SharedFilesView({
                               onClick={(e) => {
                                 if (onOpenShare) {
                                   e.preventDefault();
-                                  onOpenShare(share.token);
+                                  void openShareItem(share);
                                 }
                               }}
                               title="Open shared view"
@@ -981,7 +992,7 @@ export function SharedFilesView({
                           <td className="pr-4 max-w-[280px]">
                             <button
                               type="button"
-                              onClick={() => onOpenShare?.(share.token)}
+                              onClick={() => void openShareItem(share)}
                               className="flex items-center gap-3 text-left max-w-full hover:underline"
                             >
                               {isFolder ? (
@@ -1041,7 +1052,7 @@ export function SharedFilesView({
                                 onClick={(e) => {
                                   if (onOpenShare) {
                                     e.preventDefault();
-                                    onOpenShare(share.token);
+                                    void openShareItem(share);
                                   }
                                 }}
                                 title="Open shared view"

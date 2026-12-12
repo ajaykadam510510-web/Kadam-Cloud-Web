@@ -3,6 +3,23 @@
 
 create extension if not exists "pgcrypto";
 
+-- Shared trigger helper: prevent client-side modification of user_id ownership
+create or replace function public.enforce_immutable_user_id()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text := coalesce(current_setting('request.jwt.claim.role', true), auth.role());
+begin
+  if v_role is distinct from 'service_role' and new.user_id is distinct from old.user_id then
+    raise exception 'Ownership column user_id cannot be modified.' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+
 -- 1. Profiles
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
@@ -21,27 +38,91 @@ create table if not exists public.profiles (
 );
 
 alter table public.profiles enable row level security;
+revoke all on table public.profiles from public, anon;
+grant select, insert, delete on table public.profiles to authenticated;
+grant update (full_name, avatar_path, default_view, birth_day, birth_month, birth_year, country, updated_at)
+  on table public.profiles to authenticated;
 
 drop policy if exists "Profiles: select own" on public.profiles;
 create policy "Profiles: select own"
   on public.profiles for select
+  to authenticated
   using (auth.uid() = id);
 
 drop policy if exists "Profiles: insert own" on public.profiles;
 create policy "Profiles: insert own"
   on public.profiles for insert
-  with check (auth.uid() = id);
+  to authenticated
+  with check (
+    auth.uid() = id
+    and plan_name = 'Free'
+    and storage_limit_bytes = 21474836480
+    and (
+      avatar_path is null
+      or (
+        position('..' in avatar_path) = 0
+        and not (avatar_path ~* '%2e%2e')
+        and left(avatar_path, 1) <> '/'
+        and position(chr(92) in avatar_path) = 0
+        and avatar_path like (auth.uid()::text || '/avatars/%')
+      )
+    )
+  );
 
 drop policy if exists "Profiles: update own" on public.profiles;
 create policy "Profiles: update own"
   on public.profiles for update
+  to authenticated
   using (auth.uid() = id)
-  with check (auth.uid() = id);
+  with check (
+    auth.uid() = id
+    and (
+      avatar_path is null
+      or (
+        position('..' in avatar_path) = 0
+        and not (avatar_path ~* '%2e%2e')
+        and left(avatar_path, 1) <> '/'
+        and position(chr(92) in avatar_path) = 0
+        and avatar_path like (auth.uid()::text || '/avatars/%')
+      )
+    )
+  );
 
 drop policy if exists "Profiles: delete own" on public.profiles;
 create policy "Profiles: delete own"
   on public.profiles for delete
+  to authenticated
   using (auth.uid() = id);
+
+create or replace function public.protect_profile_privileged_fields()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text := coalesce(current_setting('request.jwt.claim.role', true), auth.role());
+begin
+  if v_role is distinct from 'service_role' then
+    if new.id is distinct from old.id then
+      raise exception 'Profile id cannot be modified.' using errcode = '42501';
+    end if;
+    if new.email is distinct from old.email then
+      raise exception 'Profile email must be updated through verified auth flow.' using errcode = '42501';
+    end if;
+    if new.plan_name is distinct from old.plan_name
+       or new.storage_limit_bytes is distinct from old.storage_limit_bytes then
+      raise exception 'Billing plan and storage quota cannot be modified by client users.' using errcode = '42501';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_protect_profile_privileged_fields on public.profiles;
+create trigger trg_protect_profile_privileged_fields
+  before update on public.profiles
+  for each row execute procedure public.protect_profile_privileged_fields();
 
 create or replace function public.handle_new_user()
 returns trigger
@@ -80,15 +161,24 @@ create table if not exists public.folders (
 
 create index if not exists idx_folders_user_parent on public.folders(user_id, parent_id, deleted_at);
 alter table public.folders enable row level security;
+revoke all on table public.folders from public, anon;
+grant select, insert, update, delete on table public.folders to authenticated;
+
+drop trigger if exists trg_folders_immutable_user on public.folders;
+create trigger trg_folders_immutable_user
+  before update on public.folders
+  for each row execute procedure public.enforce_immutable_user_id();
 
 drop policy if exists "Folders: select own" on public.folders;
 create policy "Folders: select own"
   on public.folders for select
+  to authenticated
   using (auth.uid() = user_id);
 
 drop policy if exists "Folders: insert own" on public.folders;
 create policy "Folders: insert own"
   on public.folders for insert
+  to authenticated
   with check (
     auth.uid() = user_id
     and (
@@ -105,6 +195,7 @@ create policy "Folders: insert own"
 drop policy if exists "Folders: update own" on public.folders;
 create policy "Folders: update own"
   on public.folders for update
+  to authenticated
   using (auth.uid() = user_id)
   with check (
     auth.uid() = user_id
@@ -122,6 +213,7 @@ create policy "Folders: update own"
 drop policy if exists "Folders: delete own" on public.folders;
 create policy "Folders: delete own"
   on public.folders for delete
+  to authenticated
   using (auth.uid() = user_id);
 
 -- 3. Files
@@ -143,18 +235,28 @@ create table if not exists public.files (
 create index if not exists idx_files_user_folder on public.files(user_id, folder_id, deleted_at);
 create index if not exists idx_files_user_category on public.files(user_id, category, deleted_at);
 alter table public.files enable row level security;
+revoke all on table public.files from public, anon;
+grant select, insert, update, delete on table public.files to authenticated;
+
+drop trigger if exists trg_files_immutable_user on public.files;
+create trigger trg_files_immutable_user
+  before update on public.files
+  for each row execute procedure public.enforce_immutable_user_id();
 
 drop policy if exists "Files: select own" on public.files;
 create policy "Files: select own"
   on public.files for select
+  to authenticated
   using (auth.uid() = user_id);
 
 drop policy if exists "Files: insert own" on public.files;
 create policy "Files: insert own"
   on public.files for insert
+  to authenticated
   with check (
     auth.uid() = user_id
     and position('..' in files.storage_path) = 0
+    and not (files.storage_path ~* '%2e%2e')
     and left(files.storage_path, 1) <> '/'
     and position(chr(92) in files.storage_path) = 0
     and split_part(regexp_replace(files.storage_path, '^kadam-cloud-files/', ''), '/', 1) = auth.uid()::text
@@ -173,10 +275,12 @@ create policy "Files: insert own"
 drop policy if exists "Files: update own" on public.files;
 create policy "Files: update own"
   on public.files for update
+  to authenticated
   using (auth.uid() = user_id)
   with check (
     auth.uid() = user_id
     and position('..' in files.storage_path) = 0
+    and not (files.storage_path ~* '%2e%2e')
     and left(files.storage_path, 1) <> '/'
     and position(chr(92) in files.storage_path) = 0
     and split_part(regexp_replace(files.storage_path, '^kadam-cloud-files/', ''), '/', 1) = auth.uid()::text
@@ -195,15 +299,17 @@ create policy "Files: update own"
 drop policy if exists "Files: delete own" on public.files;
 create policy "Files: delete own"
   on public.files for delete
+  to authenticated
   using (auth.uid() = user_id);
 
--- 4. Shared Links
+-- 4. Shared Links (hashed token storage + server-controlled view_count)
 create table if not exists public.shared_links (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   file_id uuid references public.files(id) on delete cascade,
   folder_id uuid references public.folders(id) on delete cascade,
-  token text not null unique,
+  token text unique,
+  token_hash text unique,
   is_public boolean not null default true,
   expires_at timestamptz,
   view_count integer not null default 0,
@@ -211,23 +317,74 @@ create table if not exists public.shared_links (
   constraint shared_links_target_check check (
     (file_id is not null and folder_id is null) or
     (file_id is null and folder_id is not null)
+  ),
+  constraint shared_links_token_presence_check check (
+    token_hash is not null or token is not null
   )
 );
 
 create index if not exists idx_shared_links_user on public.shared_links(user_id);
 create index if not exists idx_shared_links_token on public.shared_links(token);
+create index if not exists idx_shared_links_token_hash on public.shared_links(token_hash) where token_hash is not null;
 alter table public.shared_links enable row level security;
+revoke all on table public.shared_links from public, anon;
+grant select, insert, delete on table public.shared_links to authenticated;
+grant update (is_public, expires_at, token_hash) on table public.shared_links to authenticated;
+
+create or replace function public.protect_shared_link_columns()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text := coalesce(current_setting('request.jwt.claim.role', true), auth.role());
+begin
+  if v_role is distinct from 'service_role' then
+    if new.user_id is distinct from old.user_id then
+      raise exception 'Ownership column user_id cannot be modified.' using errcode = '42501';
+    end if;
+    if new.view_count is distinct from old.view_count then
+      raise exception 'Share link view_count cannot be modified by clients.' using errcode = '42501';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_protect_shared_link_columns on public.shared_links;
+create trigger trg_protect_shared_link_columns
+  before update on public.shared_links
+  for each row execute procedure public.protect_shared_link_columns();
+
+create or replace function public.increment_share_view_count(p_link_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  update public.shared_links
+  set view_count = coalesce(view_count, 0) + 1
+  where id = p_link_id;
+end;
+$$;
+revoke all on function public.increment_share_view_count(uuid) from public, anon, authenticated;
+grant execute on function public.increment_share_view_count(uuid) to service_role;
 
 drop policy if exists "Shared links: select own" on public.shared_links;
 create policy "Shared links: select own"
   on public.shared_links for select
+  to authenticated
   using (auth.uid() = user_id);
 
 drop policy if exists "Shared links: insert own" on public.shared_links;
 create policy "Shared links: insert own"
   on public.shared_links for insert
+  to authenticated
   with check (
     auth.uid() = user_id
+    and coalesce(view_count, 0) = 0
     and (
       (
         file_id is not null
@@ -256,6 +413,7 @@ create policy "Shared links: insert own"
 drop policy if exists "Shared links: update own" on public.shared_links;
 create policy "Shared links: update own"
   on public.shared_links for update
+  to authenticated
   using (auth.uid() = user_id)
   with check (
     auth.uid() = user_id
@@ -287,6 +445,7 @@ create policy "Shared links: update own"
 drop policy if exists "Shared links: delete own" on public.shared_links;
 create policy "Shared links: delete own"
   on public.shared_links for delete
+  to authenticated
   using (auth.uid() = user_id);
 
 -- 5. Albums & Album Items
@@ -301,12 +460,19 @@ create table if not exists public.albums (
 );
 
 alter table public.albums enable row level security;
+revoke all on table public.albums from public, anon;
+grant select, insert, update, delete on table public.albums to authenticated;
+
+drop trigger if exists trg_albums_immutable_user on public.albums;
+create trigger trg_albums_immutable_user
+  before update on public.albums
+  for each row execute procedure public.enforce_immutable_user_id();
 
 drop policy if exists "Albums: select own" on public.albums;
-create policy "Albums: select own" on public.albums for select using (auth.uid() = user_id);
+create policy "Albums: select own" on public.albums for select to authenticated using (auth.uid() = user_id);
 
 drop policy if exists "Albums: insert own" on public.albums;
-create policy "Albums: insert own" on public.albums for insert with check (
+create policy "Albums: insert own" on public.albums for insert to authenticated with check (
   auth.uid() = user_id
   and (
     cover_file_id is null
@@ -318,6 +484,7 @@ create policy "Albums: insert own" on public.albums for insert with check (
 
 drop policy if exists "Albums: update own" on public.albums;
 create policy "Albums: update own" on public.albums for update
+  to authenticated
   using (auth.uid() = user_id)
   with check (
     auth.uid() = user_id
@@ -330,7 +497,7 @@ create policy "Albums: update own" on public.albums for update
   );
 
 drop policy if exists "Albums: delete own" on public.albums;
-create policy "Albums: delete own" on public.albums for delete using (auth.uid() = user_id);
+create policy "Albums: delete own" on public.albums for delete to authenticated using (auth.uid() = user_id);
 
 create table if not exists public.album_items (
   id uuid primary key default gen_random_uuid(),
@@ -343,12 +510,19 @@ create table if not exists public.album_items (
 );
 
 alter table public.album_items enable row level security;
+revoke all on table public.album_items from public, anon;
+grant select, insert, update, delete on table public.album_items to authenticated;
+
+drop trigger if exists trg_album_items_immutable_user on public.album_items;
+create trigger trg_album_items_immutable_user
+  before update on public.album_items
+  for each row execute procedure public.enforce_immutable_user_id();
 
 drop policy if exists "Album items: select own" on public.album_items;
-create policy "Album items: select own" on public.album_items for select using (auth.uid() = user_id);
+create policy "Album items: select own" on public.album_items for select to authenticated using (auth.uid() = user_id);
 
 drop policy if exists "Album items: insert own" on public.album_items;
-create policy "Album items: insert own" on public.album_items for insert with check (
+create policy "Album items: insert own" on public.album_items for insert to authenticated with check (
   auth.uid() = user_id
   and exists (select 1 from public.albums a where a.id = album_items.album_id and a.user_id = auth.uid())
   and exists (select 1 from public.files f where f.id = album_items.file_id and f.user_id = auth.uid())
@@ -356,6 +530,7 @@ create policy "Album items: insert own" on public.album_items for insert with ch
 
 drop policy if exists "Album items: update own" on public.album_items;
 create policy "Album items: update own" on public.album_items for update
+  to authenticated
   using (auth.uid() = user_id)
   with check (
     auth.uid() = user_id
@@ -364,7 +539,7 @@ create policy "Album items: update own" on public.album_items for update
   );
 
 drop policy if exists "Album items: delete own" on public.album_items;
-create policy "Album items: delete own" on public.album_items for delete using (auth.uid() = user_id);
+create policy "Album items: delete own" on public.album_items for delete to authenticated using (auth.uid() = user_id);
 
 -- 6. Playlists & Playlist Items
 create table if not exists public.playlists (
@@ -377,18 +552,25 @@ create table if not exists public.playlists (
 );
 
 alter table public.playlists enable row level security;
+revoke all on table public.playlists from public, anon;
+grant select, insert, update, delete on table public.playlists to authenticated;
+
+drop trigger if exists trg_playlists_immutable_user on public.playlists;
+create trigger trg_playlists_immutable_user
+  before update on public.playlists
+  for each row execute procedure public.enforce_immutable_user_id();
 
 drop policy if exists "Playlists: select own" on public.playlists;
-create policy "Playlists: select own" on public.playlists for select using (auth.uid() = user_id);
+create policy "Playlists: select own" on public.playlists for select to authenticated using (auth.uid() = user_id);
 
 drop policy if exists "Playlists: insert own" on public.playlists;
-create policy "Playlists: insert own" on public.playlists for insert with check (auth.uid() = user_id);
+create policy "Playlists: insert own" on public.playlists for insert to authenticated with check (auth.uid() = user_id);
 
 drop policy if exists "Playlists: update own" on public.playlists;
-create policy "Playlists: update own" on public.playlists for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "Playlists: update own" on public.playlists for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
 drop policy if exists "Playlists: delete own" on public.playlists;
-create policy "Playlists: delete own" on public.playlists for delete using (auth.uid() = user_id);
+create policy "Playlists: delete own" on public.playlists for delete to authenticated using (auth.uid() = user_id);
 
 create table if not exists public.playlist_items (
   id uuid primary key default gen_random_uuid(),
@@ -401,12 +583,19 @@ create table if not exists public.playlist_items (
 );
 
 alter table public.playlist_items enable row level security;
+revoke all on table public.playlist_items from public, anon;
+grant select, insert, update, delete on table public.playlist_items to authenticated;
+
+drop trigger if exists trg_playlist_items_immutable_user on public.playlist_items;
+create trigger trg_playlist_items_immutable_user
+  before update on public.playlist_items
+  for each row execute procedure public.enforce_immutable_user_id();
 
 drop policy if exists "Playlist items: select own" on public.playlist_items;
-create policy "Playlist items: select own" on public.playlist_items for select using (auth.uid() = user_id);
+create policy "Playlist items: select own" on public.playlist_items for select to authenticated using (auth.uid() = user_id);
 
 drop policy if exists "Playlist items: insert own" on public.playlist_items;
-create policy "Playlist items: insert own" on public.playlist_items for insert with check (
+create policy "Playlist items: insert own" on public.playlist_items for insert to authenticated with check (
   auth.uid() = user_id
   and exists (select 1 from public.playlists p where p.id = playlist_items.playlist_id and p.user_id = auth.uid())
   and exists (select 1 from public.files f where f.id = playlist_items.file_id and f.user_id = auth.uid())
@@ -414,6 +603,7 @@ create policy "Playlist items: insert own" on public.playlist_items for insert w
 
 drop policy if exists "Playlist items: update own" on public.playlist_items;
 create policy "Playlist items: update own" on public.playlist_items for update
+  to authenticated
   using (auth.uid() = user_id)
   with check (
     auth.uid() = user_id
@@ -422,9 +612,9 @@ create policy "Playlist items: update own" on public.playlist_items for update
   );
 
 drop policy if exists "Playlist items: delete own" on public.playlist_items;
-create policy "Playlist items: delete own" on public.playlist_items for delete using (auth.uid() = user_id);
+create policy "Playlist items: delete own" on public.playlist_items for delete to authenticated using (auth.uid() = user_id);
 
--- 7. User Contacts (RLS-protected table replacing auth.users.user_metadata.contacts)
+-- 7. User Contacts
 create table if not exists public.user_contacts (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -436,29 +626,27 @@ create table if not exists public.user_contacts (
 
 create index if not exists idx_user_contacts_user on public.user_contacts(user_id, created_at desc);
 alter table public.user_contacts enable row level security;
+revoke all on table public.user_contacts from public, anon;
+grant select, insert, update, delete on table public.user_contacts to authenticated;
+
+drop trigger if exists trg_user_contacts_immutable_user on public.user_contacts;
+create trigger trg_user_contacts_immutable_user
+  before update on public.user_contacts
+  for each row execute procedure public.enforce_immutable_user_id();
 
 drop policy if exists "User contacts: select own" on public.user_contacts;
-create policy "User contacts: select own"
-  on public.user_contacts for select
-  using (auth.uid() = user_id);
+create policy "User contacts: select own" on public.user_contacts for select to authenticated using (auth.uid() = user_id);
 
 drop policy if exists "User contacts: insert own" on public.user_contacts;
-create policy "User contacts: insert own"
-  on public.user_contacts for insert
-  with check (auth.uid() = user_id);
+create policy "User contacts: insert own" on public.user_contacts for insert to authenticated with check (auth.uid() = user_id);
 
 drop policy if exists "User contacts: update own" on public.user_contacts;
-create policy "User contacts: update own"
-  on public.user_contacts for update
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+create policy "User contacts: update own" on public.user_contacts for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
 drop policy if exists "User contacts: delete own" on public.user_contacts;
-create policy "User contacts: delete own"
-  on public.user_contacts for delete
-  using (auth.uid() = user_id);
+create policy "User contacts: delete own" on public.user_contacts for delete to authenticated using (auth.uid() = user_id);
 
--- 8. User Notes (RLS-protected table replacing auth.users.user_metadata.notes)
+-- 8. User Notes
 create table if not exists public.user_notes (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -469,29 +657,27 @@ create table if not exists public.user_notes (
 
 create index if not exists idx_user_notes_user on public.user_notes(user_id, created_at desc);
 alter table public.user_notes enable row level security;
+revoke all on table public.user_notes from public, anon;
+grant select, insert, update, delete on table public.user_notes to authenticated;
+
+drop trigger if exists trg_user_notes_immutable_user on public.user_notes;
+create trigger trg_user_notes_immutable_user
+  before update on public.user_notes
+  for each row execute procedure public.enforce_immutable_user_id();
 
 drop policy if exists "User notes: select own" on public.user_notes;
-create policy "User notes: select own"
-  on public.user_notes for select
-  using (auth.uid() = user_id);
+create policy "User notes: select own" on public.user_notes for select to authenticated using (auth.uid() = user_id);
 
 drop policy if exists "User notes: insert own" on public.user_notes;
-create policy "User notes: insert own"
-  on public.user_notes for insert
-  with check (auth.uid() = user_id);
+create policy "User notes: insert own" on public.user_notes for insert to authenticated with check (auth.uid() = user_id);
 
 drop policy if exists "User notes: update own" on public.user_notes;
-create policy "User notes: update own"
-  on public.user_notes for update
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+create policy "User notes: update own" on public.user_notes for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
 drop policy if exists "User notes: delete own" on public.user_notes;
-create policy "User notes: delete own"
-  on public.user_notes for delete
-  using (auth.uid() = user_id);
+create policy "User notes: delete own" on public.user_notes for delete to authenticated using (auth.uid() = user_id);
 
--- 9. User Devices (RLS-protected table replacing auth.users.user_metadata.devices and localStorage)
+-- 9. User Devices
 create table if not exists public.user_devices (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -520,15 +706,21 @@ create table if not exists public.user_devices (
 
 create index if not exists idx_user_devices_user on public.user_devices(user_id, created_at desc);
 alter table public.user_devices enable row level security;
+revoke all on table public.user_devices from public, anon;
+grant select, insert, update, delete on table public.user_devices to authenticated;
+
+drop trigger if exists trg_user_devices_immutable_user on public.user_devices;
+create trigger trg_user_devices_immutable_user
+  before update on public.user_devices
+  for each row execute procedure public.enforce_immutable_user_id();
 
 drop policy if exists "User devices: select own" on public.user_devices;
-create policy "User devices: select own"
-  on public.user_devices for select
-  using (auth.uid() = user_id);
+create policy "User devices: select own" on public.user_devices for select to authenticated using (auth.uid() = user_id);
 
 drop policy if exists "User devices: insert own" on public.user_devices;
 create policy "User devices: insert own"
   on public.user_devices for insert
+  to authenticated
   with check (
     auth.uid() = user_id
     and (
@@ -545,6 +737,7 @@ create policy "User devices: insert own"
 drop policy if exists "User devices: update own" on public.user_devices;
 create policy "User devices: update own"
   on public.user_devices for update
+  to authenticated
   using (auth.uid() = user_id)
   with check (
     auth.uid() = user_id
@@ -560,75 +753,290 @@ create policy "User devices: update own"
   );
 
 drop policy if exists "User devices: delete own" on public.user_devices;
-create policy "User devices: delete own"
-  on public.user_devices for delete
+create policy "User devices: delete own" on public.user_devices for delete to authenticated using (auth.uid() = user_id);
+
+-- 10. Persistent Device Pairing Challenges (replaces in-memory Map; stores token_hash only)
+create table if not exists public.device_pairing_challenges (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  code text not null unique,
+  token_hash text not null,
+  expires_at timestamptz not null,
+  consumed_at timestamptz,
+  paired_device jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_device_pairing_user_created on public.device_pairing_challenges(user_id, created_at desc);
+create index if not exists idx_device_pairing_expires on public.device_pairing_challenges(expires_at);
+alter table public.device_pairing_challenges enable row level security;
+revoke all on table public.device_pairing_challenges from public, anon, authenticated;
+grant all on table public.device_pairing_challenges to service_role;
+
+drop policy if exists "Device pairing: select own" on public.device_pairing_challenges;
+create policy "Device pairing: select own"
+  on public.device_pairing_challenges for select
+  to authenticated
   using (auth.uid() = user_id);
 
--- 10. Supabase Storage Bucket Policies (kadam-cloud-files)
+create or replace function public.confirm_device_pairing(
+  p_user_id uuid,
+  p_code text,
+  p_token_hash text,
+  p_paired_device jsonb
+)
+returns table (
+  outcome text,
+  challenge_id uuid,
+  expires_at timestamptz,
+  paired_device jsonb
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_row public.device_pairing_challenges%rowtype;
+begin
+  select * into v_row
+  from public.device_pairing_challenges
+  where code = upper(trim(p_code))
+  for update;
+
+  if not found then
+    return query select 'not_found'::text, null::uuid, null::timestamptz, null::jsonb;
+    return;
+  end if;
+
+  if v_row.user_id <> p_user_id then
+    return query select 'forbidden_owner'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  if v_row.consumed_at is not null then
+    return query select 'already_consumed'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  if v_row.expires_at <= now() then
+    return query select 'expired'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  if v_row.token_hash <> p_token_hash then
+    return query select 'invalid_token'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  update public.device_pairing_challenges
+  set consumed_at = now(),
+      paired_device = p_paired_device
+  where id = v_row.id
+    and consumed_at is null;
+
+  if not found then
+    return query select 'already_consumed'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  return query select 'confirmed'::text, v_row.id, v_row.expires_at, p_paired_device;
+end;
+$$;
+revoke all on function public.confirm_device_pairing(uuid, text, text, jsonb) from public, anon, authenticated;
+grant execute on function public.confirm_device_pairing(uuid, text, text, jsonb) to service_role;
+
+-- 11. Persistent Atomic Rate Limiting
+create table if not exists public.security_rate_limits (
+  bucket_key text primary key,
+  count integer not null default 0,
+  reset_at timestamptz not null,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_security_rate_limits_reset on public.security_rate_limits(reset_at);
+alter table public.security_rate_limits enable row level security;
+revoke all on table public.security_rate_limits from public, anon, authenticated;
+grant all on table public.security_rate_limits to service_role;
+
+create or replace function public.consume_rate_limit(
+  p_bucket_key text,
+  p_window_ms integer,
+  p_max_requests integer
+)
+returns table (
+  allowed boolean,
+  current_count integer,
+  remaining integer,
+  reset_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_now timestamptz := now();
+  v_new_reset timestamptz := v_now + make_interval(secs => greatest(1, p_window_ms) / 1000.0);
+  v_count integer;
+  v_reset timestamptz;
+begin
+  if random() < 0.02 then
+    delete from public.security_rate_limits where security_rate_limits.reset_at < v_now;
+  end if;
+
+  insert into public.security_rate_limits (bucket_key, count, reset_at, updated_at)
+  values (p_bucket_key, 1, v_new_reset, v_now)
+  on conflict (bucket_key) do update
+  set
+    count = case
+      when public.security_rate_limits.reset_at <= v_now then 1
+      else public.security_rate_limits.count + 1
+    end,
+    reset_at = case
+      when public.security_rate_limits.reset_at <= v_now then v_new_reset
+      else public.security_rate_limits.reset_at
+    end,
+    updated_at = v_now
+  returning public.security_rate_limits.count, public.security_rate_limits.reset_at
+  into v_count, v_reset;
+
+  return query select
+    (v_count <= p_max_requests),
+    v_count,
+    greatest(0, p_max_requests - v_count),
+    v_reset;
+end;
+$$;
+revoke all on function public.consume_rate_limit(text, integer, integer) from public, anon, authenticated;
+grant execute on function public.consume_rate_limit(text, integer, integer) to service_role;
+
+-- 12. Supabase Storage Bucket Policies (kadam-cloud-files)
 insert into storage.buckets (id, name, public)
 values ('kadam-cloud-files', 'kadam-cloud-files', false)
 on conflict (id) do update set public = false;
 
-drop policy if exists "Storage: read own kadam-cloud-files" on storage.objects;
-create policy "Storage: read own kadam-cloud-files"
-  on storage.objects for select
-  using (
-    bucket_id = 'kadam-cloud-files'
-    and auth.uid() is not null
-    and auth.uid()::text = (storage.foldername(name))[1]
-    and coalesce(owner, auth.uid()) = auth.uid()
-    and position('..' in name) = 0
-    and left(name, 1) <> '/'
-    and position(chr(92) in name) = 0
-  );
+do $$
+declare
+  v_owner_type text;
+  v_owner_id_type text;
+  v_owner_expr text;
+  v_uid_expr text;
+  v_owner_using text := '';
+  v_owner_check text := '';
+begin
+  select data_type into v_owner_type
+  from information_schema.columns
+  where table_schema = 'storage' and table_name = 'objects' and column_name = 'owner';
 
-drop policy if exists "Storage: upload own kadam-cloud-files" on storage.objects;
-create policy "Storage: upload own kadam-cloud-files"
-  on storage.objects for insert
-  with check (
-    bucket_id = 'kadam-cloud-files'
-    and auth.uid() is not null
-    and auth.uid()::text = (storage.foldername(name))[1]
-    and coalesce(owner, auth.uid()) = auth.uid()
-    and position('..' in name) = 0
-    and left(name, 1) <> '/'
-    and position(chr(92) in name) = 0
-    and nullif(split_part(name, '/', 2), '') is not null
-  );
+  select data_type into v_owner_id_type
+  from information_schema.columns
+  where table_schema = 'storage' and table_name = 'objects' and column_name = 'owner_id';
 
-drop policy if exists "Storage: update own kadam-cloud-files" on storage.objects;
-create policy "Storage: update own kadam-cloud-files"
-  on storage.objects for update
-  using (
-    bucket_id = 'kadam-cloud-files'
-    and auth.uid() is not null
-    and auth.uid()::text = (storage.foldername(name))[1]
-    and coalesce(owner, auth.uid()) = auth.uid()
-    and position('..' in name) = 0
-    and left(name, 1) <> '/'
-    and position(chr(92) in name) = 0
-  )
-  with check (
-    bucket_id = 'kadam-cloud-files'
-    and auth.uid() is not null
-    and auth.uid()::text = (storage.foldername(name))[1]
-    and owner = auth.uid()
-    and coalesce(owner_id, auth.uid()::text) = auth.uid()::text
-    and position('..' in name) = 0
-    and left(name, 1) <> '/'
-    and position(chr(92) in name) = 0
-    and nullif(split_part(name, '/', 2), '') is not null
-  );
+  if v_owner_type = 'uuid' then
+    v_owner_expr := 'owner';
+    v_uid_expr := 'auth.uid()';
+  else
+    v_owner_expr := 'owner::text';
+    v_uid_expr := 'auth.uid()::text';
+  end if;
 
-drop policy if exists "Storage: delete own kadam-cloud-files" on storage.objects;
-create policy "Storage: delete own kadam-cloud-files"
-  on storage.objects for delete
-  using (
-    bucket_id = 'kadam-cloud-files'
-    and auth.uid() is not null
-    and auth.uid()::text = (storage.foldername(name))[1]
-    and coalesce(owner, auth.uid()) = auth.uid()
-    and position('..' in name) = 0
-    and left(name, 1) <> '/'
-    and position(chr(92) in name) = 0
-  );
+  if v_owner_type is not null and v_owner_id_type is not null then
+    v_owner_using := format(
+      ' and (owner is null or %s = %s) and (owner_id is null or owner_id::text = auth.uid()::text)',
+      v_owner_expr,
+      v_uid_expr
+    );
+    v_owner_check := format(
+      ' and (owner is null or %s = %s) and (owner_id is null or owner_id::text = auth.uid()::text) and (%s = %s or owner_id::text = auth.uid()::text)',
+      v_owner_expr,
+      v_uid_expr,
+      v_owner_expr,
+      v_uid_expr
+    );
+  elsif v_owner_type is not null then
+    v_owner_using := format(' and (owner is null or %s = %s)', v_owner_expr, v_uid_expr);
+    v_owner_check := format(' and %s = %s', v_owner_expr, v_uid_expr);
+  elsif v_owner_id_type is not null then
+    v_owner_using := ' and (owner_id is null or owner_id::text = auth.uid()::text)';
+    v_owner_check := ' and owner_id::text = auth.uid()::text';
+  end if;
+
+  execute 'drop policy if exists "Storage: read own kadam-cloud-files" on storage.objects';
+  execute format($p$
+    create policy "Storage: read own kadam-cloud-files"
+      on storage.objects for select
+      to authenticated
+      using (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+      )
+  $p$, v_owner_using);
+
+  execute 'drop policy if exists "Storage: upload own kadam-cloud-files" on storage.objects';
+  execute format($p$
+    create policy "Storage: upload own kadam-cloud-files"
+      on storage.objects for insert
+      to authenticated
+      with check (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+        and nullif(split_part(name, '/', 2), '') is not null
+      )
+  $p$, v_owner_using);
+
+  execute 'drop policy if exists "Storage: update own kadam-cloud-files" on storage.objects';
+  execute format($p$
+    create policy "Storage: update own kadam-cloud-files"
+      on storage.objects for update
+      to authenticated
+      using (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+      )
+      with check (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+        and nullif(split_part(name, '/', 2), '') is not null
+      )
+  $p$, v_owner_using, v_owner_check);
+
+  execute 'drop policy if exists "Storage: delete own kadam-cloud-files" on storage.objects';
+  execute format($p$
+    create policy "Storage: delete own kadam-cloud-files"
+      on storage.objects for delete
+      to authenticated
+      using (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+      )
+  $p$, v_owner_using);
+end $$;

@@ -82,7 +82,7 @@ async function listOwnedStorageObjectsRecursive(
   const queue: string[] = [uid];
   const visitedPrefixes = new Set<string>();
 
-  while (queue.length > 0 && visitedPrefixes.size < 500) {
+  while (queue.length > 0 && visitedPrefixes.size < 2000) {
     const prefix = queue.shift()!;
     if (visitedPrefixes.has(prefix)) continue;
     visitedPrefixes.add(prefix);
@@ -174,7 +174,30 @@ export async function executeAccountDeletion(
     };
   }
 
-  // Always enforce fresh live password re-authentication regardless of JWT issue timestamp
+  // Enforce recent session issuance window when max age is configured
+  if (input.recentAuthMaxAgeSeconds && input.recentAuthMaxAgeSeconds > 0) {
+    if (typeof input.tokenIssuedAtSec !== 'number' || !Number.isFinite(input.tokenIssuedAtSec)) {
+      return {
+        ok: false,
+        status: 401,
+        deleted: false,
+        stage: 'auth',
+        error: 'Recent authentication timestamp missing. Please re-authenticate and retry.',
+      };
+    }
+    const ageSeconds = Math.floor(Date.now() / 1000) - input.tokenIssuedAtSec;
+    if (ageSeconds > input.recentAuthMaxAgeSeconds) {
+      return {
+        ok: false,
+        status: 401,
+        deleted: false,
+        stage: 'auth',
+        error: 'Session authentication is too old for account deletion. Please re-authenticate.',
+      };
+    }
+  }
+
+  // Always enforce live password verification on the server
   const reauth = await input.verifyPassword(email, password);
   if (!reauth.ok || reauth.userId !== uid) {
     return {
@@ -235,11 +258,20 @@ export async function executeAccountDeletion(
     }
   }
 
-  const { data: profRow } = await admin
+  const { data: profRow, error: profSelectErr } = await admin
     .from('profiles')
     .select('avatar_path')
     .eq('id', uid)
     .maybeSingle();
+  if (profSelectErr) {
+    return {
+      ok: false,
+      status: 500,
+      deleted: false,
+      stage: 'database',
+      error: 'Unable to inspect profile record for deletion. Account deletion aborted safely.',
+    };
+  }
   if (profRow?.avatar_path) {
     const cleanAvatar = normalizeStoragePath(String(profRow.avatar_path), input.storageBucket);
     if (validateAvatarObjectPath(uid, cleanAvatar).valid) {
@@ -269,9 +301,13 @@ export async function executeAccountDeletion(
 
   // 2. Delete all user-owned database rows strictly scoped to uid in dependency-safe order
   const optionalTables: Array<{ table: string; ownerCol: string }> = [
+    { table: 'device_pairing_challenges', ownerCol: 'user_id' },
     { table: 'user_contacts', ownerCol: 'user_id' },
     { table: 'user_notes', ownerCol: 'user_id' },
     { table: 'user_devices', ownerCol: 'user_id' },
+    { table: 'contacts', ownerCol: 'user_id' },
+    { table: 'notes', ownerCol: 'user_id' },
+    { table: 'sync_configs', ownerCol: 'user_id' },
   ];
   for (const { table, ownerCol } of optionalTables) {
     const { error } = await admin.from(table).delete().eq(ownerCol, uid);
@@ -281,7 +317,7 @@ export async function executeAccountDeletion(
         status: 500,
         deleted: false,
         stage: 'database',
-        error: 'Unable to delete account records cleanly. Please try again.',
+        error: 'Unable to delete account records cleanly. Please retry.',
       };
     }
   }
@@ -310,7 +346,7 @@ export async function executeAccountDeletion(
     }
   }
 
-  // 3. Delete Supabase Auth user via supabaseAdmin
+  // 3. Delete Supabase Auth user via supabaseAdmin ONLY after Storage + DB cleanup succeed
   const { error: deleteUserErr } = await admin.auth.admin.deleteUser(uid);
   if (deleteUserErr) {
     return {
@@ -319,7 +355,7 @@ export async function executeAccountDeletion(
       deleted: false,
       stage: 'auth_user',
       error:
-        'Workspace data was removed, but authentication record deletion failed. Please try again.',
+        'Workspace data was removed, but authentication record deletion failed. Please retry.',
     };
   }
 

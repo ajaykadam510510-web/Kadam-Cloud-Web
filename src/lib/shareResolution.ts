@@ -1,4 +1,6 @@
 import type { FileCategory, PublicShareFileItem, PublicSharePayload } from '../types/cloud.ts';
+import { isMissingTableOrColumnError } from './errorSanitizer.ts';
+import { hashShareToken } from './shareToken.ts';
 import {
   detectRowTrashMetadata,
   extractOriginalFileName,
@@ -18,6 +20,10 @@ export interface ShareStorageBucketApi {
 
 export interface ShareSupabaseLikeClient {
   from(table: string): any;
+  rpc?: (
+    fn: string,
+    args?: Record<string, unknown>
+  ) => PromiseLike<{ data: unknown; error: { message?: string } | null }>;
   storage: {
     from(bucket: string): ShareStorageBucketApi;
   };
@@ -35,6 +41,9 @@ export type ShareResolutionOutcome =
       error: string;
     };
 
+// Short-lived signed URL TTL (15 minutes) generated on-demand at share resolution time
+export const SHARE_SIGNED_URL_TTL_SECONDS = 900;
+
 export function isOwnedStoragePath(
   storagePath: string | null | undefined,
   ownerId: string,
@@ -42,7 +51,15 @@ export function isOwnedStoragePath(
 ): boolean {
   const cleanOwner = (ownerId || '').trim();
   if (!cleanOwner) return false;
-  if (typeof storagePath !== 'string' || storagePath.includes('\\')) return false;
+  if (
+    typeof storagePath !== 'string' ||
+    storagePath.includes('\\') ||
+    storagePath.includes('\0') ||
+    storagePath.trim().startsWith('/') ||
+    /%2e%2e/i.test(storagePath)
+  ) {
+    return false;
+  }
   const cleanPath = normalizeStoragePath(storagePath, storageBucket);
   if (!cleanPath) return false;
   const segments = cleanPath.split('/');
@@ -69,15 +86,37 @@ export async function resolveShareLinkFromClient(options: {
   } = options;
 
   const cleanToken = String(token || '').trim();
-  if (!cleanToken) {
-    return { ok: false, status: 400, error: 'Missing share token' };
+  if (!cleanToken || cleanToken.length > 256 || /[\s\0]/.test(cleanToken)) {
+    return { ok: false, status: 400, error: 'Missing or invalid share token' };
   }
 
-  const { data: link, error } = await client
+  const tokenHash = await hashShareToken(cleanToken);
+
+  // Prefer hashed token lookup (token_hash); only allow legacy plaintext token rows when token_hash is null/absent
+  let { data: link, error } = await client
     .from('shared_links')
     .select('*')
-    .eq('token', cleanToken)
+    .eq('token_hash', tokenHash)
     .maybeSingle();
+
+  if (!link && (!error || isMissingTableOrColumnError(String(error.message || '')))) {
+    const legacyRes = await client
+      .from('shared_links')
+      .select('*')
+      .eq('token', cleanToken)
+      .maybeSingle();
+
+    if (!legacyRes.error && legacyRes.data) {
+      const rowHash =
+        typeof legacyRes.data.token_hash === 'string' ? legacyRes.data.token_hash.trim() : '';
+      if (!rowHash || rowHash === tokenHash) {
+        link = legacyRes.data;
+        error = null;
+      }
+    } else if (legacyRes.error && error) {
+      error = legacyRes.error;
+    }
+  }
 
   if (error && !hasAdminClient) {
     return {
@@ -138,10 +177,12 @@ export async function resolveShareLinkFromClient(options: {
     }
     const cleanStoragePath = normalizeStoragePath(storagePath || '', storageBucket);
     const [viewRes, downloadRes] = await Promise.all([
-      client.storage.from(storageBucket).createSignedUrl(cleanStoragePath, 3600),
       client.storage
         .from(storageBucket)
-        .createSignedUrl(cleanStoragePath, 3600, { download: fileName }),
+        .createSignedUrl(cleanStoragePath, SHARE_SIGNED_URL_TTL_SECONDS),
+      client.storage
+        .from(storageBucket)
+        .createSignedUrl(cleanStoragePath, SHARE_SIGNED_URL_TTL_SECONDS, { download: fileName }),
     ]);
 
     return {
@@ -179,15 +220,23 @@ export async function resolveShareLinkFromClient(options: {
   };
 
   const recordShareView = async () => {
-    if (incrementViewCount && 'view_count' in link && link.id) {
-      try {
+    if (!incrementViewCount || !link.id) return;
+    try {
+      if (typeof client.rpc === 'function') {
+        const rpcRes = await client.rpc('increment_share_view_count', { p_link_id: link.id });
+        if (!rpcRes.error) return;
+        if (!isMissingTableOrColumnError(String(rpcRes.error.message || ''))) {
+          return;
+        }
+      }
+      if ('view_count' in link) {
         await client
           .from('shared_links')
           .update({ view_count: (Number(link.view_count) || 0) + 1 })
           .eq('id', link.id);
-      } catch {
-        // Non-fatal if caller only has read access
       }
+    } catch {
+      // Non-fatal if caller only has read access
     }
   };
 

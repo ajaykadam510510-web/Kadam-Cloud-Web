@@ -585,10 +585,24 @@ export default function App() {
     setErrorBanner(null);
     const existing = shares.find((s) => s.folderId === folder.id);
     if (existing) {
+      let resolvedExisting = existing;
+      if (!resolvedExisting.token) {
+        setCreatingShare(true);
+        try {
+          const rotated = await cloudClient.rotateShareLinkToken(existing.id, profile.id);
+          resolvedExisting = { ...existing, token: rotated };
+          void loadWorkspace(profile.id);
+        } catch (err) {
+          setErrorBanner(err instanceof Error ? err.message : 'Unable to open share link');
+          return;
+        } finally {
+          setCreatingShare(false);
+        }
+      }
       if (document.fullscreenElement) {
         await document.exitFullscreen().catch(() => {});
       }
-      setShareModalData({ share: existing, name: folder.name, itemType: 'folder' });
+      setShareModalData({ share: resolvedExisting, name: folder.name, itemType: 'folder' });
       return;
     }
 
@@ -622,13 +636,23 @@ export default function App() {
       const existingIsPrivate =
         !existing.signedUrl ||
         isPrivatePreviewOrigin(existing.signedUrl.replace(/^https?:\/\//i, '').split('/')[0]);
-      if (isPrivatePreviewOrigin() && existingIsPrivate && file.storagePath) {
+      if (!resolvedExisting.token || (isPrivatePreviewOrigin() && existingIsPrivate && file.storagePath)) {
         setCreatingShare(true);
         try {
-          const freshSigned = await cloudClient.getFileShareSignedUrl(file.storagePath);
-          if (freshSigned) {
-            resolvedExisting = { ...existing, signedUrl: freshSigned };
+          if (!resolvedExisting.token) {
+            const rotated = await cloudClient.rotateShareLinkToken(existing.id, profile.id);
+            resolvedExisting = { ...resolvedExisting, token: rotated };
+            void loadWorkspace(profile.id);
           }
+          if (isPrivatePreviewOrigin() && existingIsPrivate && file.storagePath) {
+            const freshSigned = await cloudClient.getFileShareSignedUrl(file.storagePath);
+            if (freshSigned) {
+              resolvedExisting = { ...resolvedExisting, signedUrl: freshSigned };
+            }
+          }
+        } catch (err) {
+          setErrorBanner(err instanceof Error ? err.message : 'Unable to open share link');
+          return;
         } finally {
           setCreatingShare(false);
         }
@@ -1341,6 +1365,7 @@ export default function App() {
                   isPrivatePreviewOrigin(live.signedUrl.replace(/^https?:\/\//i, '').split('/')[0]);
                 return {
                   ...live,
+                  token: live.token || shareModalData.share.token,
                   signedUrl: !liveSignedIsPrivate
                     ? live.signedUrl
                     : shareModalData.share.signedUrl || live.signedUrl,

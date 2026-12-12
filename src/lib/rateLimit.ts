@@ -1,93 +1,106 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import type { NextFunction, Request, Response } from 'express';
+
+export interface RateLimitConsumeResult {
+  allowed: boolean;
+  currentCount: number;
+  remaining: number;
+  resetAtMs: number;
+}
+
+export interface RateLimitStore {
+  consume(
+    bucketKey: string,
+    windowMs: number,
+    maxRequests: number
+  ): Promise<RateLimitConsumeResult>;
+}
 
 export interface RateLimiterOptions {
   windowMs: number;
   maxRequests: number;
   keyPrefix: string;
-  maxEntries?: number;
-  now?: () => number;
+  store: RateLimitStore | null;
   keyGenerator?: (req: Request) => string;
 }
 
-interface RateBucket {
-  count: number;
-  resetAt: number;
+export function extractClientIp(req: Request): string {
+  // Prefer req.ip (derived safely by Express when app.set('trust proxy', 1) is enabled on Render)
+  const raw = (req.ip || req.socket?.remoteAddress || 'unknown').trim();
+  return raw.replace(/^::ffff:/i, '') || 'unknown';
 }
 
-export function extractClientIp(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim();
+export class SupabaseRateLimitStore implements RateLimitStore {
+  constructor(private readonly adminClient: SupabaseClient) {}
+
+  async consume(
+    bucketKey: string,
+    windowMs: number,
+    maxRequests: number
+  ): Promise<RateLimitConsumeResult> {
+    const { data, error } = await this.adminClient.rpc('consume_rate_limit', {
+      p_bucket_key: bucketKey,
+      p_window_ms: windowMs,
+      p_max_requests: maxRequests,
+    });
+
+    if (error) {
+      throw new Error('Persistent rate limiter backend failed.');
+    }
+
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row || typeof row.allowed !== 'boolean') {
+      throw new Error('Invalid response from persistent rate limiter.');
+    }
+
+    return {
+      allowed: row.allowed,
+      currentCount: Number(row.current_count || 0),
+      remaining: Number(row.remaining || 0),
+      resetAtMs: new Date(String(row.reset_at)).getTime(),
+    };
   }
-  if (Array.isArray(forwarded) && forwarded.length > 0 && forwarded[0]) {
-    return String(forwarded[0]).split(',')[0].trim();
-  }
-  return (req.ip || req.socket?.remoteAddress || 'unknown').trim();
 }
 
 export function createRateLimiter(options: RateLimiterOptions) {
-  const {
-    windowMs,
-    maxRequests,
-    keyPrefix,
-    maxEntries = 10000,
-    now = () => Date.now(),
-    keyGenerator,
-  } = options;
+  const { windowMs, maxRequests, keyPrefix, store, keyGenerator } = options;
 
-  const buckets = new Map<string, RateBucket>();
-
-  const prune = (currentTime: number) => {
-    for (const [key, bucket] of buckets.entries()) {
-      if (currentTime >= bucket.resetAt) {
-        buckets.delete(key);
-      }
-    }
-    if (buckets.size > maxEntries) {
-      const overflow = buckets.size - maxEntries;
-      let removed = 0;
-      for (const key of buckets.keys()) {
-        buckets.delete(key);
-        removed += 1;
-        if (removed >= overflow) break;
-      }
-    }
-  };
-
-  return function rateLimitMiddleware(req: Request, res: Response, next: NextFunction) {
-    const currentTime = now();
-    if (buckets.size >= maxEntries) {
-      prune(currentTime);
-    }
-
-    const identity = keyGenerator ? keyGenerator(req) : extractClientIp(req);
-    const key = `${keyPrefix}:${identity || 'unknown'}`;
-
-    let bucket = buckets.get(key);
-    if (!bucket || currentTime >= bucket.resetAt) {
-      bucket = {
-        count: 0,
-        resetAt: currentTime + windowMs,
-      };
-    }
-
-    bucket.count += 1;
-    buckets.set(key, bucket);
-
-    const remaining = Math.max(0, maxRequests - bucket.count);
-    const resetSeconds = Math.max(1, Math.ceil((bucket.resetAt - currentTime) / 1000));
-
-    res.setHeader('X-RateLimit-Limit', String(maxRequests));
-    res.setHeader('X-RateLimit-Remaining', String(remaining));
-    res.setHeader('X-RateLimit-Reset', String(Math.ceil(bucket.resetAt / 1000)));
-
-    if (bucket.count > maxRequests) {
-      res.setHeader('Retry-After', String(resetSeconds));
-      return res.status(429).json({
-        error: 'Too many requests. Please wait a moment and try again.',
+  return async function rateLimitMiddleware(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ) {
+    // Fail closed if persistent store is unavailable rather than silently bypassing rate limits
+    if (!store) {
+      return res.status(503).json({
+        error: 'Security rate-limit store is unavailable. Apply the security migration.',
       });
     }
 
-    return next();
+    const identity = keyGenerator ? keyGenerator(req) : extractClientIp(req);
+    const bucketKey = `${keyPrefix}:${identity || 'unknown'}`.slice(0, 200);
+
+    try {
+      const outcome = await store.consume(bucketKey, windowMs, maxRequests);
+      const resetEpochSec = Math.max(1, Math.ceil(outcome.resetAtMs / 1000));
+      const retryAfterSec = Math.max(1, Math.ceil((outcome.resetAtMs - Date.now()) / 1000));
+
+      res.setHeader('X-RateLimit-Limit', String(maxRequests));
+      res.setHeader('X-RateLimit-Remaining', String(Math.max(0, outcome.remaining)));
+      res.setHeader('X-RateLimit-Reset', String(resetEpochSec));
+
+      if (!outcome.allowed) {
+        res.setHeader('Retry-After', String(retryAfterSec));
+        return res.status(429).json({
+          error: 'Too many requests. Please wait a moment and try again.',
+        });
+      }
+
+      return next();
+    } catch {
+      return res.status(503).json({
+        error: 'Rate-limiting service unavailable. Please retry shortly.',
+      });
+    }
   };
 }

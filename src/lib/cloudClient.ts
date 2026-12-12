@@ -30,10 +30,9 @@ import {
   normalizeStoragePath,
 } from './trashUtils';
 import type { TrashMetaFields } from '../types/cloud';
-import { isPrivatePreviewOrigin } from './shareUrl';
 import { isOwnedStoragePath, resolveShareLinkFromClient } from './shareResolution';
 import { isMissingTableOrColumnError, sanitizeSupabaseError } from './errorSanitizer';
-import { generateSecureShareToken } from './shareToken';
+import { generateSecureShareToken, hashShareToken } from './shareToken';
 import { validateStrongPassword } from './passwordPolicy';
 import type { CloudContact, CloudNote } from '../types/cloud';
 
@@ -143,13 +142,14 @@ function formatSupabaseAuthError(
   return sanitizeSupabaseError(error, fallback);
 }
 
-class CloudClient {
+export class CloudClient {
   private config: PublicConfig | null = null;
   private supabase: SupabaseClient | null = null;
   private folderColumns: Set<string> | null = null;
   private fileColumns: Set<string> | null = null;
   private sharedLinkColumns: Set<string> | null = null;
   private missingSharedLinkColumns = new Set<string>();
+  private ephemeralShareTokens = new Map<string, string>();
 
   private recordColumns(
     table: 'folders' | 'files' | 'shared_links',
@@ -238,7 +238,7 @@ class CloudClient {
 
   private async reauthenticateCurrentUser(
     currentPassword: string
-  ): Promise<{ uid: string; email: string }> {
+  ): Promise<{ uid: string; email: string; accessToken: string }> {
     const cfg = await this.init();
     const sb = this.getSupabase();
     if (!cfg.configured || !cfg.supabaseUrl || !cfg.supabaseAnonKey) {
@@ -265,11 +265,20 @@ class CloudClient {
       email: currentUser.email,
       password: currentPassword,
     });
-    if (reauthErr || !reauthData.user || reauthData.user.id !== currentUser.id) {
+    if (
+      reauthErr ||
+      !reauthData.user ||
+      reauthData.user.id !== currentUser.id ||
+      !reauthData.session?.access_token
+    ) {
       throw new Error('Current password is incorrect.');
     }
 
-    return { uid: currentUser.id, email: currentUser.email };
+    return {
+      uid: currentUser.id,
+      email: currentUser.email,
+      accessToken: reauthData.session.access_token,
+    };
   }
 
   private async updateRowWithSchemaFallback(
@@ -547,6 +556,7 @@ class CloudClient {
     createdAt?: string
   ): Promise<UserProfile> {
     const sb = this.getSupabase();
+    const verifiedUid = await this.resolveVerifiedUserId(uid);
     const [
       { data, error },
       { data: authData },
@@ -554,26 +564,40 @@ class CloudClient {
       notesRes,
       devicesRes,
     ] = await Promise.all([
-      sb.from('profiles').select('*').eq('id', uid).maybeSingle(),
+      sb.from('profiles').select('*').eq('id', verifiedUid).maybeSingle(),
       sb.auth.getUser(),
-      sb.from('user_contacts').select('*').eq('user_id', uid).order('created_at', { ascending: false }),
-      sb.from('user_notes').select('*').eq('user_id', uid).order('created_at', { ascending: false }),
-      sb.from('user_devices').select('*').eq('user_id', uid).order('created_at', { ascending: false }),
+      sb.from('user_contacts').select('*').eq('user_id', verifiedUid).order('created_at', { ascending: false }),
+      sb.from('user_notes').select('*').eq('user_id', verifiedUid).order('created_at', { ascending: false }),
+      sb.from('user_devices').select('*').eq('user_id', verifiedUid).order('created_at', { ascending: false }),
     ]);
     let row = data;
 
     if (!row && !error) {
       const inserted = await sb
         .from('profiles')
-        .upsert({
-          id: uid,
+        .insert({
+          id: verifiedUid,
           email,
           full_name: fallbackName || email.split('@')[0] || 'User',
+          plan_name: 'Free',
+          storage_limit_bytes: 21474836480,
         })
         .select('*')
         .maybeSingle();
       if (!inserted.error) {
         row = inserted.data;
+      } else if (
+        inserted.error.code === '23505' ||
+        /duplicate key|unique constraint/i.test(inserted.error.message || '')
+      ) {
+        const { data: existingRow } = await sb
+          .from('profiles')
+          .select('*')
+          .eq('id', verifiedUid)
+          .maybeSingle();
+        if (existingRow) {
+          row = existingRow;
+        }
       }
     }
 
@@ -1139,33 +1163,63 @@ class CloudClient {
     await this.init();
     const sb = this.getSupabase();
     const ownerId = await this.resolveVerifiedUserId(userId);
-    const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
+
+    if (patch.planName !== undefined) {
+      const token = await this.getAccessToken();
+      if (!token) {
+        throw new Error('Authenticated session is required.');
+      }
+      const res = await fetch('/api/account/plan', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ planName: patch.planName }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(
+          body.error || 'Storage plan and quota changes require verified server-side billing.'
+        );
+      }
+    }
+
+    const updates: Record<string, unknown> = {};
     if (patch.fullName !== undefined) updates.full_name = patch.fullName;
     if (patch.defaultView !== undefined) updates.default_view = patch.defaultView;
-    if (patch.planName !== undefined) {
-      const limits: Record<string, number> = {
-        Free: 20 * 1024 * 1024 * 1024,
-        Pro: 200 * 1024 * 1024 * 1024,
-        Business: 2000 * 1024 * 1024 * 1024,
-      };
-      updates.plan_name = patch.planName;
-      if (limits[patch.planName]) updates.storage_limit_bytes = limits[patch.planName];
+
+    if (Object.keys(updates).length > 0) {
+      updates.updated_at = new Date().toISOString();
+      const { data, error } = await sb
+        .from('profiles')
+        .update(updates)
+        .eq('id', ownerId)
+        .select('*')
+        .single();
+      if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to update profile.'));
+      return this.fetchSupabaseProfile(ownerId, data.email, data.full_name, data.created_at);
     }
-    const { data, error } = await sb
+
+    const { data: currentRow, error: readErr } = await sb
       .from('profiles')
-      .update(updates)
-      .eq('id', ownerId)
       .select('*')
+      .eq('id', ownerId)
       .single();
-    if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to update profile.'));
-    return this.fetchSupabaseProfile(ownerId, data.email, data.full_name, data.created_at);
+    if (readErr) throw new Error(sanitizeSupabaseError(readErr, 'Unable to load profile.'));
+    return this.fetchSupabaseProfile(
+      ownerId,
+      currentRow.email,
+      currentRow.full_name,
+      currentRow.created_at
+    );
   }
 
   private async syncCollectionRows(
     table: 'user_contacts' | 'user_notes' | 'user_devices',
     ownerId: string,
     rows: Array<Record<string, unknown>>
-  ): Promise<{ migrated: boolean }> {
+  ): Promise<void> {
     const sb = this.getSupabase();
     const nextIds = rows.map((r) => String(r.id)).filter(Boolean);
 
@@ -1175,7 +1229,9 @@ class CloudClient {
         .upsert(rows, { onConflict: 'id' });
       if (upsertErr) {
         if (isMissingTableOrColumnError(upsertErr.message || '')) {
-          return { migrated: false };
+          throw new Error(
+            `Secure database table "${table}" is not available. Apply pending migrations before saving.`
+          );
         }
         throw new Error(sanitizeSupabaseError(upsertErr, 'Unable to save workspace data.'));
       }
@@ -1187,7 +1243,9 @@ class CloudClient {
       .eq('user_id', ownerId);
     if (listErr) {
       if (isMissingTableOrColumnError(listErr.message || '')) {
-        return { migrated: false };
+        throw new Error(
+          `Secure database table "${table}" is not available. Apply pending migrations before saving.`
+        );
       }
       throw new Error(sanitizeSupabaseError(listErr, 'Unable to synchronize workspace data.'));
     }
@@ -1206,8 +1264,6 @@ class CloudClient {
         throw new Error(sanitizeSupabaseError(delErr, 'Unable to remove deleted items.'));
       }
     }
-
-    return { migrated: true };
   }
 
   async updatePreferences(
@@ -1283,7 +1339,7 @@ class CloudClient {
       metaUpdates.dismissed_device_folder_ids = patch.dismissedDeviceFolderIds;
     }
 
-    // Store DOB / Country in profiles table (fallback to user_metadata only if SQL columns are not migrated yet)
+    // Store DOB / Country strictly in profiles table (fail closed if columns are missing)
     const profileUpdates: Record<string, unknown> = {};
     if (patch.firstName !== undefined || patch.lastName !== undefined) {
       const combined = [patch.firstName ?? '', patch.lastName ?? ''].join(' ').trim();
@@ -1305,28 +1361,19 @@ class CloudClient {
         .eq('id', ownerId);
       if (profErr) {
         if (isMissingTableOrColumnError(profErr.message || '')) {
-          if (patch.birthDay !== undefined) metaUpdates.birth_day = patch.birthDay;
-          if (patch.birthMonth !== undefined) metaUpdates.birth_month = patch.birthMonth;
-          if (patch.birthYear !== undefined) metaUpdates.birth_year = patch.birthYear;
-          if (patch.country !== undefined) metaUpdates.country = patch.country;
-          if (profileUpdates.full_name) {
-            await sb
-              .from('profiles')
-              .update({ full_name: profileUpdates.full_name, updated_at: new Date().toISOString() })
-              .eq('id', ownerId);
-          }
-        } else {
-          throw new Error(sanitizeSupabaseError(profErr, 'Unable to update profile settings.'));
+          throw new Error(
+            'Profile fields are not available in the database schema. Apply pending migrations first.'
+          );
         }
-      } else {
-        if (patch.birthDay !== undefined) metaUpdates.birth_day = null;
-        if (patch.birthMonth !== undefined) metaUpdates.birth_month = null;
-        if (patch.birthYear !== undefined) metaUpdates.birth_year = null;
-        if (patch.country !== undefined) metaUpdates.country = null;
+        throw new Error(sanitizeSupabaseError(profErr, 'Unable to update profile settings.'));
       }
+      if (patch.birthDay !== undefined) metaUpdates.birth_day = null;
+      if (patch.birthMonth !== undefined) metaUpdates.birth_month = null;
+      if (patch.birthYear !== undefined) metaUpdates.birth_year = null;
+      if (patch.country !== undefined) metaUpdates.country = null;
     }
 
-    // Store Contacts in user_contacts RLS table
+    // Store Contacts strictly in user_contacts RLS table (no auth.users.user_metadata fallback)
     if (patch.contacts !== undefined) {
       const rows = patch.contacts.map((c) => ({
         id: this.normalizeUuid(c.id),
@@ -1336,15 +1383,11 @@ class CloudClient {
         created_at: c.createdAt || new Date().toISOString(),
         updated_at: new Date().toISOString(),
       }));
-      const res = await this.syncCollectionRows('user_contacts', ownerId, rows);
-      if (!res.migrated) {
-        metaUpdates.contacts = patch.contacts;
-      } else {
-        metaUpdates.contacts = null;
-      }
+      await this.syncCollectionRows('user_contacts', ownerId, rows);
+      metaUpdates.contacts = null;
     }
 
-    // Store Notes in user_notes RLS table
+    // Store Notes strictly in user_notes RLS table (no auth.users.user_metadata fallback)
     if (patch.notes !== undefined) {
       const rows = patch.notes.map((n) => ({
         id: this.normalizeUuid(n.id),
@@ -1353,15 +1396,11 @@ class CloudClient {
         created_at: n.createdAt || new Date().toISOString(),
         updated_at: new Date().toISOString(),
       }));
-      const res = await this.syncCollectionRows('user_notes', ownerId, rows);
-      if (!res.migrated) {
-        metaUpdates.notes = patch.notes;
-      } else {
-        metaUpdates.notes = null;
-      }
+      await this.syncCollectionRows('user_notes', ownerId, rows);
+      metaUpdates.notes = null;
     }
 
-    // Store Devices in user_devices RLS table (never write devices to localStorage)
+    // Store Devices strictly in user_devices RLS table (never write devices to localStorage or user_metadata)
     if (patch.devices !== undefined) {
       try {
         window.localStorage.removeItem(`kadam_devices_v1_${ownerId}`);
@@ -1369,12 +1408,8 @@ class CloudClient {
         // ignore
       }
       const rows = patch.devices.map((d) => this.toDeviceRow(ownerId, d));
-      const res = await this.syncCollectionRows('user_devices', ownerId, rows);
-      if (!res.migrated) {
-        metaUpdates.devices = patch.devices;
-      } else {
-        metaUpdates.devices = null;
-      }
+      await this.syncCollectionRows('user_devices', ownerId, rows);
+      metaUpdates.devices = null;
     }
 
     let resolvedEmail = emailFallback;
@@ -1420,17 +1455,15 @@ class CloudClient {
       throw new Error('Current password is required to confirm account deletion.');
     }
 
-    const { data: sessionRes } = await sb.auth.getSession();
-    const token = sessionRes.session?.access_token;
-    if (!token) {
-      throw new Error('Authenticated user session is required.');
-    }
+    // Always acquire a freshly issued JWT via ephemeral password re-authentication so
+    // server-side iat recency checks succeed even for long-lived browser sessions.
+    const { accessToken } = await this.reauthenticateCurrentUser(currentPassword);
 
     const res = await fetch('/api/account', {
       method: 'DELETE',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${accessToken}`,
       },
       body: JSON.stringify({
         userId: ownerId,
@@ -1671,16 +1704,34 @@ class CloudClient {
           id: ownerId,
           email: userEmail,
           full_name: userMetaName || userEmail.split('@')[0] || 'User',
+          plan_name: 'Free',
+          storage_limit_bytes: 21474836480,
           avatar_path: storagePath,
           updated_at: new Date().toISOString(),
         })
         .select('*')
         .maybeSingle();
-      if (insertErr) {
+      if (!insertErr) {
+        profileRow = insertedRow;
+      } else if (
+        insertErr.code === '23505' ||
+        /duplicate key|unique constraint/i.test(insertErr.message || '')
+      ) {
+        const { data: raceRow, error: raceErr } = await sb
+          .from('profiles')
+          .update({ avatar_path: storagePath, updated_at: new Date().toISOString() })
+          .eq('id', ownerId)
+          .select('*')
+          .maybeSingle();
+        if (raceErr) {
+          await this.cleanupAvatarObject(ownerId, storagePath);
+          throw new Error(sanitizeSupabaseError(raceErr, 'Unable to save avatar profile.'));
+        }
+        profileRow = raceRow;
+      } else {
         await this.cleanupAvatarObject(ownerId, storagePath);
         throw new Error(sanitizeSupabaseError(insertErr, 'Unable to save avatar profile.'));
       }
-      profileRow = insertedRow;
     } else {
       await this.cleanupAvatarObject(ownerId, storagePath);
       throw new Error(sanitizeSupabaseError(updateErr, 'Unable to save avatar profile.'));
@@ -1757,7 +1808,14 @@ class CloudClient {
 
     const files: CloudFile[] = (filesRes.data || []).map((r) => mapFileRow(r));
 
-    const shares: SharedLink[] = (sharesRes.data || []).map((r) => mapShareRow(r));
+    const shares: SharedLink[] = (sharesRes.data || []).map((r) => {
+      const mapped = mapShareRow(r);
+      if (!mapped.token) {
+        const cached = this.ephemeralShareTokens.get(mapped.id);
+        if (cached) mapped.token = cached;
+      }
+      return mapped;
+    });
 
     const albumMap = new Map<string, string[]>();
     for (const item of albumItemsRes.data || []) {
@@ -2451,7 +2509,6 @@ class CloudClient {
       throw new Error('Please choose a valid file or folder to share.');
     }
 
-    let verifiedStoragePath = '';
     if (target.fileId) {
       const { data: ownedFile, error: fileCheckErr } = await sb
         .from('files')
@@ -2466,10 +2523,6 @@ class CloudClient {
       ) {
         throw new Error('You do not have permission to share this file.');
       }
-      verifiedStoragePath =
-        typeof ownedFile.storage_path === 'string' && ownedFile.storage_path.trim()
-          ? ownedFile.storage_path
-          : target.storagePath || '';
     } else if (target.folderId) {
       const { data: ownedFolder, error: folderCheckErr } = await sb
         .from('folders')
@@ -2487,48 +2540,22 @@ class CloudClient {
     }
 
     const token = generateSecureShareToken();
+    const tokenHash = await hashShareToken(token);
     const resolvedItemName = (target.itemName || '').trim() || 'Shared item';
     const resolvedItemType = target.itemType || (target.folderId ? 'folder' : 'other');
     const resolvedItemSize = Number.isFinite(target.itemSizeBytes)
       ? Math.max(0, Number(target.itemSizeBytes))
       : 0;
-    const configuredPublicBase = (cfg.publicAppUrl || '').trim().replace(/\/+$/, '');
-    const shareBase =
-      configuredPublicBase &&
-      !isPrivatePreviewOrigin(configuredPublicBase.replace(/^https?:\/\//i, '').split('/')[0])
-        ? configuredPublicBase
-        : typeof window !== 'undefined' && window.location?.origin
-          ? window.location.origin
-          : '';
-    const sharePageUrl = shareBase
-      ? `${shareBase}/?share=${encodeURIComponent(token)}`
-      : `/?share=${encodeURIComponent(token)}`;
     const defaultExpiresAt =
       target.expiresAt || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-
-    let resolvedSignedUrl = sharePageUrl;
-    if (verifiedStoragePath && isOwnedStoragePath(verifiedStoragePath, userId, cfg.storageBucket)) {
-      try {
-        const cleanPath = normalizeStoragePath(verifiedStoragePath, cfg.storageBucket);
-        if (cleanPath) {
-          const { data: signedData } = await sb.storage
-            .from(cfg.storageBucket)
-            .createSignedUrl(cleanPath, 60 * 60 * 24 * 7);
-          if (signedData?.signedUrl) {
-            resolvedSignedUrl = signedData.signedUrl;
-          }
-        }
-      } catch {
-        // Keep sharePageUrl fallback if signed URL creation is unavailable
-      }
-    }
 
     const canSendCol = (col: string) =>
       !this.missingSharedLinkColumns.has(col) &&
       (!this.sharedLinkColumns || this.sharedLinkColumns.has(col));
 
     const payload: Record<string, unknown> = {
-      user_id: userId,
+      user_id: ownerId,
+      token_hash: tokenHash,
     };
 
     if (target.fileId) {
@@ -2543,15 +2570,6 @@ class CloudClient {
       payload.folder_id = null;
     }
 
-    const tokenCol = canSendCol('token')
-      ? 'token'
-      : canSendCol('share_token')
-        ? 'share_token'
-        : canSendCol('code')
-          ? 'code'
-          : 'token';
-    payload[tokenCol] = token;
-
     if (canSendCol('item_name')) {
       payload.item_name = resolvedItemName;
     }
@@ -2560,9 +2578,6 @@ class CloudClient {
     }
     if (canSendCol('item_size_bytes')) {
       payload.item_size_bytes = resolvedItemSize;
-    }
-    if (canSendCol('signed_url')) {
-      payload.signed_url = resolvedSignedUrl;
     }
 
     if (canSendCol('is_public')) {
@@ -2587,11 +2602,6 @@ class CloudClient {
       'item_name',
       'item_type',
       'item_size_bytes',
-      'signed_url',
-      'share_url',
-      'url',
-      'public_url',
-      'download_url',
       'is_public',
       'public',
       'is_active',
@@ -2615,14 +2625,6 @@ class CloudClient {
         case 'item_size_bytes':
         case 'size_bytes':
           return resolvedItemSize;
-        case 'signed_url':
-        case 'share_url':
-        case 'url':
-        case 'public_url':
-        case 'download_url':
-          return resolvedSignedUrl;
-        case 'storage_path':
-          return target.storagePath || '';
         case 'bucket':
         case 'storage_bucket':
           return cfg.storageBucket;
@@ -2640,10 +2642,6 @@ class CloudClient {
           return true;
         case 'view_count':
           return 0;
-        case 'token':
-        case 'share_token':
-        case 'code':
-          return token;
         default:
           return undefined;
       }
@@ -2659,51 +2657,35 @@ class CloudClient {
       if (!error) {
         if (data) {
           this.recordColumns('shared_links', [data]);
-          return mapShareRow(data);
+          const mapped = mapShareRow(data);
+          this.ephemeralShareTokens.set(mapped.id, token);
+          return { ...mapped, token, signedUrl: undefined };
         }
-        return {
-          id: token,
-          userId,
-          fileId: target.fileId || null,
-          folderId: target.folderId || null,
-          token,
-          isPublic: true,
-          expiresAt: target.expiresAt || null,
-          viewCount: 0,
-          createdAt: new Date().toISOString(),
-          itemName: resolvedItemName,
-          itemType: resolvedItemType,
-          itemSizeBytes: resolvedItemSize,
-          signedUrl: resolvedSignedUrl,
-        };
+        throw new Error('Share link creation succeeded without returning the link record.');
       }
 
       lastMessage = error.message || lastMessage;
       const missingCol = this.extractMissingColumnError(lastMessage);
-      if (missingCol && missingCol in payload) {
-        if (optionalCols.has(missingCol)) {
-          this.missingSharedLinkColumns.add(missingCol);
-          this.sharedLinkColumns?.delete(missingCol);
-          delete payload[missingCol];
-          continue;
-        }
-        if (missingCol === 'token' && !this.missingSharedLinkColumns.has('share_token')) {
-          this.missingSharedLinkColumns.add('token');
-          delete payload.token;
-          payload.share_token = token;
-          continue;
-        }
-        if (missingCol === 'share_token' && !this.missingSharedLinkColumns.has('code')) {
-          this.missingSharedLinkColumns.add('share_token');
-          delete payload.share_token;
-          payload.code = token;
-          continue;
-        }
+      if (missingCol === 'token_hash') {
+        throw new Error(
+          'Hashed share links require the pending database migration (shared_links.token_hash).'
+        );
+      }
+      if (missingCol && missingCol in payload && optionalCols.has(missingCol)) {
+        this.missingSharedLinkColumns.add(missingCol);
+        this.sharedLinkColumns?.delete(missingCol);
+        delete payload[missingCol];
+        continue;
       }
 
       const notNullMatch = /null value in column "([^"]+)"/i.exec(lastMessage);
       if (notNullMatch?.[1]) {
         const requiredCol = notNullMatch[1];
+        if (requiredCol === 'token' || requiredCol === 'signed_url') {
+          throw new Error(
+            'Legacy share-link schema constraints must be migrated before creating links.'
+          );
+        }
         const fallbackVal = resolveNotNullFallback(requiredCol);
         if (fallbackVal !== undefined && payload[requiredCol] !== fallbackVal) {
           this.missingSharedLinkColumns.delete(requiredCol);
@@ -2713,7 +2695,7 @@ class CloudClient {
       }
 
       if (/duplicate key|unique constraint/i.test(lastMessage) || error?.code === '23505') {
-        const query = sb.from('shared_links').select('*').eq('user_id', userId);
+        const query = sb.from('shared_links').select('*').eq('user_id', ownerId);
         const scoped = target.fileId
           ? query.eq('file_id', target.fileId)
           : target.folderId
@@ -2723,13 +2705,16 @@ class CloudClient {
         if (existing) {
           this.recordColumns('shared_links', [existing]);
           const mapped = mapShareRow(existing);
-          const existingIsPrivate =
-            !mapped.signedUrl ||
-            isPrivatePreviewOrigin(mapped.signedUrl.replace(/^https?:\/\//i, '').split('/')[0]);
-          if (existingIsPrivate && resolvedSignedUrl && resolvedSignedUrl !== sharePageUrl) {
-            return { ...mapped, signedUrl: resolvedSignedUrl };
+          const { error: rotateErr } = await sb
+            .from('shared_links')
+            .update({ token_hash: tokenHash })
+            .eq('id', mapped.id)
+            .eq('user_id', ownerId);
+          if (rotateErr) {
+            throw new Error(sanitizeSupabaseError(rotateErr, 'Unable to issue share token.'));
           }
-          return mapped;
+          this.ephemeralShareTokens.set(mapped.id, token);
+          return { ...mapped, token, signedUrl: undefined };
         }
       }
 
@@ -2737,6 +2722,24 @@ class CloudClient {
     }
 
     throw new Error(sanitizeSupabaseError(lastMessage, 'Unable to create share link.'));
+  }
+
+  async rotateShareLinkToken(shareId: string, userId?: string): Promise<string> {
+    await this.init();
+    const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
+    const token = generateSecureShareToken();
+    const tokenHash = await hashShareToken(token);
+    const { error } = await sb
+      .from('shared_links')
+      .update({ token_hash: tokenHash })
+      .eq('id', shareId)
+      .eq('user_id', ownerId);
+    if (error) {
+      throw new Error(sanitizeSupabaseError(error, 'Unable to refresh share link token.'));
+    }
+    this.ephemeralShareTokens.set(shareId, token);
+    return token;
   }
 
   async getFileShareSignedUrl(storagePath: string): Promise<string | null> {
@@ -2748,7 +2751,7 @@ class CloudClient {
       if (!cleanPath || !isOwnedStoragePath(cleanPath, ownerId, cfg.storageBucket)) return null;
       const { data, error } = await sb.storage
         .from(cfg.storageBucket)
-        .createSignedUrl(cleanPath, 60 * 60 * 24 * 7);
+        .createSignedUrl(cleanPath, 900);
       if (error || !data?.signedUrl) return null;
       return data.signedUrl;
     } catch {
@@ -2841,10 +2844,18 @@ class CloudClient {
         this.missingSharedLinkColumns.add(missingCol);
         this.sharedLinkColumns?.delete(missingCol);
         delete updates[missingCol];
-        if (Object.keys(updates).length === 0 && patch.isPublic !== undefined) {
-          throw new Error(
-            'Visibility toggle is not supported by the current shared_links schema; you can revoke the link instead.'
-          );
+        if (
+          patch.isPublic !== undefined &&
+          (missingCol === 'is_public' || missingCol === 'public' || missingCol === 'is_active')
+        ) {
+          const fallbackVisCol = resolveVisibilityCol();
+          if (fallbackVisCol) {
+            updates[fallbackVisCol] = patch.isPublic;
+          } else if (Object.keys(updates).length === 0) {
+            throw new Error(
+              'Visibility toggle is not supported by the current shared_links schema; you can revoke the link instead.'
+            );
+          }
         }
         continue;
       }
