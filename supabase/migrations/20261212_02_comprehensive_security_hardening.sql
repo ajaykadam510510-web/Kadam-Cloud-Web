@@ -996,10 +996,10 @@ begin
         execute format('grant select, insert, update, delete on table public.%I to authenticated', v_legacy);
         execute format('drop trigger if exists trg_%I_immutable_user on public.%I', v_legacy, v_legacy);
         execute format('create trigger trg_%I_immutable_user before update on public.%I for each row execute procedure public.enforce_immutable_user_id()', v_legacy, v_legacy);
-        execute format('create policy %L on public.%I for select to authenticated using (auth.uid() = user_id)', v_legacy || ': select own', v_legacy);
-        execute format('create policy %L on public.%I for insert to authenticated with check (auth.uid() = user_id)', v_legacy || ': insert own', v_legacy);
-        execute format('create policy %L on public.%I for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)', v_legacy || ': update own', v_legacy);
-        execute format('create policy %L on public.%I for delete to authenticated using (auth.uid() = user_id)', v_legacy || ': delete own', v_legacy);
+        execute format('create policy %I on public.%I for select to authenticated using (auth.uid() = user_id)', v_legacy || ': select own', v_legacy);
+        execute format('create policy %I on public.%I for insert to authenticated with check (auth.uid() = user_id)', v_legacy || ': insert own', v_legacy);
+        execute format('create policy %I on public.%I for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)', v_legacy || ': update own', v_legacy);
+        execute format('create policy %I on public.%I for delete to authenticated using (auth.uid() = user_id)', v_legacy || ': delete own', v_legacy);
       else
         raise notice 'Legacy table public.% exists without user_id column; keeping default-deny RLS.', v_legacy;
       end if;
