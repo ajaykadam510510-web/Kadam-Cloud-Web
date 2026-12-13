@@ -1084,3 +1084,9 @@ begin
       )
   $p$, v_owner_using, v_owner_check);
 end $$;
+
+-- Trigger-only SECURITY DEFINER helpers are not public RPC endpoints.
+revoke all on function public.enforce_immutable_user_id() from public, anon, authenticated;
+revoke all on function public.protect_profile_privileged_fields() from public, anon, authenticated;
+revoke all on function public.protect_shared_link_columns() from public, anon, authenticated;
+revoke all on function public.sync_profile_email_from_auth_user() from public, anon, authenticated;

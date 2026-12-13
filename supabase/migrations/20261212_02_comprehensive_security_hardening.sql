@@ -1484,3 +1484,11 @@ commit;
 --      so all existing distributed links keep working seamlessly after reload.
 --      Cleared static signed_url values can be restored from the Step 1 backup if needed.
 -- =============================================================================
+
+-- Trigger-only SECURITY DEFINER helpers are not RPC endpoints. Trigger execution
+-- continues to work after revoking direct EXECUTE from API roles.
+revoke all on function public.enforce_immutable_user_id() from public, anon, authenticated;
+revoke all on function public.protect_profile_privileged_fields() from public, anon, authenticated;
+revoke all on function public.protect_shared_link_columns() from public, anon, authenticated;
+revoke all on function public.sync_profile_email_from_auth_user() from public, anon, authenticated;
+revoke all on function public.sync_profile_legacy_billing_fields() from public, anon, authenticated;

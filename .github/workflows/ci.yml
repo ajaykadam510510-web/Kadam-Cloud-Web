@@ -70,6 +70,8 @@ jobs:
       - name: Execute Migration 02 in disposable database
         run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261212_02_comprehensive_security_hardening.sql
 
+      - name: Revoke RPC access from trigger-only security definer functions
+        run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213_03_revoke_trigger_helper_rpc_execute.sql
       - name: Assert critical schema and security outcomes
         run: |
           psql -v ON_ERROR_STOP=1 <<'SQL'
@@ -99,6 +101,21 @@ jobs:
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated')
                AND has_table_privilege('authenticated', 'public.shared_links', 'INSERT') THEN
               RAISE EXCEPTION 'unexpected table-level INSERT grant remains on shared_links';
+            END IF;
+            IF has_function_privilege('anon', 'public.enforce_immutable_user_id()', 'EXECUTE') OR has_function_privilege('authenticated', 'public.enforce_immutable_user_id()', 'EXECUTE') THEN
+              RAISE EXCEPTION 'trigger-only enforce_immutable_user_id is exposed as RPC';
+            END IF;
+            IF has_function_privilege('anon', 'public.protect_profile_privileged_fields()', 'EXECUTE') OR has_function_privilege('authenticated', 'public.protect_profile_privileged_fields()', 'EXECUTE') THEN
+              RAISE EXCEPTION 'trigger-only profile guard is exposed as RPC';
+            END IF;
+            IF has_function_privilege('anon', 'public.protect_shared_link_columns()', 'EXECUTE') OR has_function_privilege('authenticated', 'public.protect_shared_link_columns()', 'EXECUTE') THEN
+              RAISE EXCEPTION 'trigger-only share-link guard is exposed as RPC';
+            END IF;
+            IF has_function_privilege('anon', 'public.sync_profile_email_from_auth_user()', 'EXECUTE') OR has_function_privilege('authenticated', 'public.sync_profile_email_from_auth_user()', 'EXECUTE') THEN
+              RAISE EXCEPTION 'trigger-only email sync is exposed as RPC';
+            END IF;
+            IF has_function_privilege('anon', 'public.sync_profile_legacy_billing_fields()', 'EXECUTE') OR has_function_privilege('authenticated', 'public.sync_profile_legacy_billing_fields()', 'EXECUTE') THEN
+              RAISE EXCEPTION 'trigger-only billing sync is exposed as RPC';
             END IF;
           END $$;
           SQL
