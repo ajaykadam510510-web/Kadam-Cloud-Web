@@ -6,6 +6,8 @@ import {
   type ShareSupabaseLikeClient,
 } from '../src/lib/shareResolution.ts';
 
+import { hashShareToken } from '../src/lib/shareToken.ts';
+
 const BUCKET = 'kadam-cloud-files';
 
 type TableName = 'shared_links' | 'files' | 'folders';
@@ -13,6 +15,7 @@ type Row = Record<string, unknown>;
 
 interface MockDbOptions {
   enforceFilters?: boolean;
+  missingSharedLinkColumns?: string[];
 }
 
 function createMockSupabase(
@@ -70,6 +73,20 @@ function createMockSupabase(
           return builder;
         },
         maybeSingle() {
+          if (tableName === 'shared_links' && options.missingSharedLinkColumns?.length) {
+            const missingFilter = filters.find((f) =>
+              options.missingSharedLinkColumns!.includes(f.col)
+            );
+            if (missingFilter) {
+              return Promise.resolve({
+                data: null,
+                error: {
+                  code: '42703',
+                  message: `column shared_links.${missingFilter.col} does not exist`,
+                },
+              });
+            }
+          }
           const matched = applyFilters(db[tableName] || []);
           return Promise.resolve({
             data: matched[0] ? { ...matched[0] } : null,
@@ -335,11 +352,15 @@ const baseSeed = (): Record<TableName, Row[]> => ({
   ],
 });
 
-test('isOwnedStoragePath enforces strict owner prefix and blocks traversal', () => {
+test('isOwnedStoragePath enforces strict owner prefix and blocks traversal while allowing legitimate dots in filenames', () => {
   assert.equal(isOwnedStoragePath('user-alice/file.pdf', 'user-alice', BUCKET), true);
+  assert.equal(isOwnedStoragePath('user-alice/report..final.pdf', 'user-alice', BUCKET), true);
   assert.equal(isOwnedStoragePath(`${BUCKET}/user-alice/nested/file.pdf`, 'user-alice', BUCKET), true);
   assert.equal(isOwnedStoragePath('user-bob/file.pdf', 'user-alice', BUCKET), false);
   assert.equal(isOwnedStoragePath('user-alice/../user-bob/file.pdf', 'user-alice', BUCKET), false);
+  assert.equal(isOwnedStoragePath('user-alice/%2e%2e/user-bob/file.pdf', 'user-alice', BUCKET), false);
+  assert.equal(isOwnedStoragePath('user-alice/.%2e/file.pdf', 'user-alice', BUCKET), false);
+  assert.equal(isOwnedStoragePath('user-alice/..%2ffile.pdf', 'user-alice', BUCKET), false);
   assert.equal(isOwnedStoragePath('user-alice\\file.pdf', 'user-alice', BUCKET), false);
   assert.equal(isOwnedStoragePath('user-alice', 'user-alice', BUCKET), false);
   assert.equal(isOwnedStoragePath('', 'user-alice', BUCKET), false);
@@ -477,4 +498,96 @@ test('Existing legitimate legacy share links continue working and invalid/expire
     }
     assert.equal(signedUrlCalls.length, 0);
   }
+});
+
+test('Legacy shared_links.share_token resolves safely even when token column is absent, and stale share_token fails after token_hash rotation', async () => {
+  const rotatedNewToken = 'tok-alice-fresh-after-rotation';
+  const rotatedNewHash = await hashShareToken(rotatedNewToken);
+  const matchingHash = await hashShareToken('tok-alice-share-token-hashed');
+
+  const seed = baseSeed();
+  seed.shared_links.push(
+    {
+      id: 'share-alice-share-token-only',
+      user_id: 'user-alice',
+      file_id: 'file-alice-legacy',
+      folder_id: null,
+      share_token: 'tok-alice-share-token-only',
+      is_public: true,
+      expires_at: null,
+      view_count: 3,
+    },
+    {
+      id: 'share-alice-share-token-hashed',
+      user_id: 'user-alice',
+      file_id: 'file-alice-1',
+      folder_id: null,
+      share_token: 'tok-alice-share-token-hashed',
+      token_hash: matchingHash,
+      is_public: true,
+      expires_at: null,
+      view_count: 0,
+    },
+    {
+      id: 'share-alice-share-token-rotated',
+      user_id: 'user-alice',
+      file_id: 'file-alice-1',
+      folder_id: null,
+      share_token: 'tok-alice-stale-share-token',
+      token_hash: rotatedNewHash,
+      is_public: true,
+      expires_at: null,
+      view_count: 1,
+    }
+  );
+
+  // Simulate DB lacking the "token" column (only "share_token" + "token_hash" exist)
+  const { client: cMissingTokenCol, signedUrlCalls: sMissing } = createMockSupabase(seed, {
+    missingSharedLinkColumns: ['token'],
+  });
+  const resShareTokenOnly = await resolveShareLinkFromClient({
+    client: cMissingTokenCol,
+    token: 'tok-alice-share-token-only',
+    storageBucket: BUCKET,
+  });
+  assert.equal(resShareTokenOnly.ok, true);
+  if (resShareTokenOnly.ok) {
+    assert.equal(resShareTokenOnly.payload.name, 'legacy-photo.jpg');
+  }
+  assert.equal(sMissing.length, 2);
+
+  // Matching share_token + token_hash resolves cleanly via token_hash
+  const { client: cMatching } = createMockSupabase(seed);
+  const resMatching = await resolveShareLinkFromClient({
+    client: cMatching,
+    token: 'tok-alice-share-token-hashed',
+    storageBucket: BUCKET,
+  });
+  assert.equal(resMatching.ok, true);
+
+  // Stale share_token from before explicit rotation must be REJECTED
+  const { client: cStale, signedUrlCalls: sStale } = createMockSupabase(seed, {
+    missingSharedLinkColumns: ['token'],
+  });
+  const resStale = await resolveShareLinkFromClient({
+    client: cStale,
+    token: 'tok-alice-stale-share-token',
+    storageBucket: BUCKET,
+  });
+  assert.equal(resStale.ok, false);
+  if (!resStale.ok) {
+    assert.equal(resStale.status, 404);
+  }
+  assert.equal(sStale.length, 0);
+
+  // Fresh rotated token resolves cleanly via token_hash
+  const { client: cFresh } = createMockSupabase(seed, {
+    missingSharedLinkColumns: ['token'],
+  });
+  const resFresh = await resolveShareLinkFromClient({
+    client: cFresh,
+    token: rotatedNewToken,
+    storageBucket: BUCKET,
+  });
+  assert.equal(resFresh.ok, true);
 });

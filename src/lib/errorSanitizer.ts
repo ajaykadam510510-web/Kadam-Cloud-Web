@@ -7,7 +7,7 @@ const INTERNAL_ERROR_PATTERNS = [
   /could not find the '[^']+' column/i,
   /could not find the table/i,
   /relation "[^"]+" does not exist/i,
-  /column "?[a-zA-Z0-9_]+"? (?:of relation "[^"]+" )?does not exist/i,
+  /column "?[a-zA-Z0-9_]+(?:"?\."?[a-zA-Z0-9_]+)?"? (?:of relation "[^"]+" )?does not exist/i,
   /permission denied for (?:table|relation|schema|function)/i,
   /pg_[a-z0-9_]+/i,
   /pgrst\d+/i,
@@ -24,7 +24,7 @@ export function isMissingTableOrColumnError(message: string): boolean {
     /pgrst205/i.test(message) ||
     /relation "[^"]+" does not exist/i.test(message) ||
     /could not find the '[^']+' column/i.test(message) ||
-    /column "?[a-zA-Z0-9_]+"? (?:of relation "[^"]+" )?does not exist/i.test(message)
+    /column "?[a-zA-Z0-9_]+(?:"?\."?[a-zA-Z0-9_]+)?"? (?:of relation "[^"]+" )?does not exist/i.test(message)
   );
 }
 

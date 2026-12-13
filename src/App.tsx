@@ -704,9 +704,13 @@ export default function App() {
       if (!resolvedExisting.token) {
         setCreatingShare(true);
         try {
-          const rotated = await cloudClient.rotateShareLinkToken(existing.id, profile.id);
-          resolvedExisting = { ...existing, token: rotated };
-          void loadWorkspace(profile.id);
+          const recovered = await cloudClient.resolveExistingShareToken(existing.id, profile.id);
+          if (recovered) {
+            resolvedExisting = { ...existing, token: recovered };
+            setShares((prev) =>
+              prev.map((s) => (s.id === existing.id ? { ...s, token: recovered } : s))
+            );
+          }
         } catch (err) {
           setErrorBanner(err instanceof Error ? err.message : 'Unable to open share link');
           return;
@@ -755,9 +759,13 @@ export default function App() {
         setCreatingShare(true);
         try {
           if (!resolvedExisting.token) {
-            const rotated = await cloudClient.rotateShareLinkToken(existing.id, profile.id);
-            resolvedExisting = { ...resolvedExisting, token: rotated };
-            void loadWorkspace(profile.id);
+            const recovered = await cloudClient.resolveExistingShareToken(existing.id, profile.id);
+            if (recovered) {
+              resolvedExisting = { ...resolvedExisting, token: recovered };
+              setShares((prev) =>
+                prev.map((s) => (s.id === existing.id ? { ...s, token: recovered } : s))
+              );
+            }
           }
           if (isPrivatePreviewOrigin() && existingIsPrivate && file.storagePath) {
             const freshSigned = await cloudClient.getFileShareSignedUrl(file.storagePath);
@@ -1225,6 +1233,17 @@ export default function App() {
                 );
               }
             }}
+            onRotateShare={async (share) => {
+              try {
+                const nextToken = await cloudClient.rotateShareLinkToken(share.id, profile.id);
+                await loadWorkspace(profile.id);
+                return nextToken;
+              } catch (err) {
+                setErrorBanner(
+                  err instanceof Error ? err.message : 'Unable to replace share link'
+                );
+              }
+            }}
             onShareFolder={handleShareFolder}
             onShareFile={handleShareFile}
             onOpenShare={handleOpenShareToken}
@@ -1495,6 +1514,16 @@ export default function App() {
         onRevokeShare={async (id) => {
           await cloudClient.deleteShareLink(id);
           await loadWorkspace(profile.id);
+        }}
+        onRotateToken={async (share) => {
+          const nextToken = await cloudClient.rotateShareLinkToken(share.id, profile.id);
+          setShareModalData((prev) =>
+            prev && prev.share.id === share.id
+              ? { ...prev, share: { ...prev.share, token: nextToken } }
+              : prev
+          );
+          await loadWorkspace(profile.id);
+          return nextToken;
         }}
         onOpenShare={(token) => {
           setPreviewFile(null);

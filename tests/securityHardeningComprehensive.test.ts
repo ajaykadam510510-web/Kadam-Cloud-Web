@@ -309,10 +309,12 @@ test('Scenario 6: Expired and revoked/paused share links fail and DB stores toke
 });
 
 test('Scenario 7-9: Storage path traversal, cross-user prefix upload, and storage ownership modification are blocked', () => {
-  // Traversal & cross-prefix checks on files
+  // Traversal & cross-prefix checks on files (including legitimate filenames with '..')
   assert.equal(isOwnedStoragePath(`${USER_A}/doc.pdf`, USER_A, BUCKET), true);
+  assert.equal(isOwnedStoragePath(`${USER_A}/report..final.pdf`, USER_A, BUCKET), true);
   assert.equal(isOwnedStoragePath(`${USER_B}/doc.pdf`, USER_A, BUCKET), false);
   assert.equal(isOwnedStoragePath(`${USER_A}/../${USER_B}/doc.pdf`, USER_A, BUCKET), false);
+  assert.equal(isOwnedStoragePath(`${USER_A}/%2e%2e/${USER_B}/doc.pdf`, USER_A, BUCKET), false);
   assert.equal(isOwnedStoragePath(`${USER_A}\\doc.pdf`, USER_A, BUCKET), false);
   assert.equal(isOwnedStoragePath(`/${USER_A}/doc.pdf`, USER_A, BUCKET), false);
   assert.equal(isOwnedStoragePath(USER_A, USER_A, BUCKET), false);
@@ -325,11 +327,13 @@ test('Scenario 7-9: Storage path traversal, cross-user prefix upload, and storag
   assert.equal(validateAvatarObjectPath(USER_A, `${USER_A}/other/a.png`).valid, false);
   assert.equal(validateAvatarObjectPath(USER_A, 'http://localhost/avatar.png').valid, false);
 
-  // Storage SQL policies enforce UPDATE WITH CHECK, owner/owner_id immutability, prefix = auth.uid(), and path checks
+  // Storage SQL policies enforce UPDATE WITH CHECK, RESTRICTIVE guards, owner/owner_id immutability, prefix = auth.uid(), and segment-aware traversal checks
   for (const sql of [schemaSql, migration02Sql]) {
     assert.match(sql, /create policy "Storage: upload own kadam-cloud-files"[\s\S]*?\(storage\.foldername\(name\)\)\[1\]/i);
     assert.match(sql, /create policy "Storage: update own kadam-cloud-files"[\s\S]*?using\s*\([\s\S]*?with check\s*\(/i);
-    assert.match(sql, /position\('\.\.' in name\) = 0/i);
+    assert.match(sql, /create policy "Storage: restrict kadam-cloud-files access"[\s\S]*?as restrictive/i);
+    assert.match(sql, /not\s*\(name\s*~\*\s*'\(\^\|\/\)\(\\\.\|%%2e\)\{1,2\}\(\/\|\$\)'\)/i);
+    assert.match(sql, /not\s*\(name\s*~\*\s*'%%2f\|%%5c'\)/i);
     assert.match(sql, /public = false/i);
   }
   assert.match(migration02Sql, /information_schema\.columns[\s\S]*?storage[\s\S]*?objects/i);
@@ -680,7 +684,9 @@ test('Scenario 16: Client users cannot modify privileged billing, quota, view_co
   // Migration 02 must revoke inherited table-level grants before applying restricted grants.
   assert.match(migration02Sql, /revoke all on table public\.profiles from public, anon, authenticated/i);
   assert.match(migration02Sql, /revoke all on table public\.shared_links from public, anon, authenticated/i);
-  assert.match(migration02Sql, /grant insert \(user_id, file_id, folder_id, item_name, token_hash, is_public, expires_at, allow_download\)/i);
+  assert.match(migration02Sql, /grant insert \(user_id, file_id, folder_id, token_hash, is_public, expires_at\) on table public\.shared_links to authenticated/i);
+  assert.match(migration02Sql, /grant insert \(item_name\) on table public\.shared_links to authenticated/i);
+  assert.match(migration02Sql, /grant insert \(allow_download\) on table public\.shared_links to authenticated/i);
 
   // Client updateProfile cannot mutate plan_name/storage_limit_bytes directly and hits server-side guard
   const updateProfileBlock = cloudClientSource.slice(

@@ -15,43 +15,56 @@
 --   3. Protects privileged columns (profiles.plan_name, profiles.storage_limit_bytes,
 --      profiles.email, profiles.id, shared_links.view_count, and *.user_id) via
 --      column-level REVOKE/GRANT and BEFORE UPDATE triggers.
---   4. Adds shared_links.token_hash (SHA-256), drops NOT NULL on legacy plaintext
---      token / signed_url columns, backfills token_hash safely, and removes
---      plaintext bearer tokens while preserving legacy signed_url values.
+--   4. Adds shared_links.token_hash (SHA-256), conditionally detects both legacy
+--      "token" and "share_token" columns alongside "token_hash", drops NOT NULL on
+--      legacy token / share_token / signed_url columns, checks duplicate normalized
+--      tokens across all present token columns before hashing, backfills token_hash
+--      safely while preserving existing legacy tokens (Phase 1 compatibility behind
+--      owner-only RLS) + encrypted public.shared_link_secrets vault, scrubs leaked
+--      static signed_url values, and blocks client mutation of token/share_token/
+--      view_count/user_id via trigger.
 --   5. Creates persistent, atomic Supabase backing tables and RPCs for device
 --      pairing challenges (token_hash only) and rate limiting.
+--   6. Adds segment-aware traversal checks allowing legitimate filenames containing
+--      ".." (e.g. report..final.pdf) while blocking ../, ./, %2e%2e, %2f, %5c,
+--      and inspects ALL storage.objects policies + enforces RESTRICTIVE policies.
 --
 -- DOCUMENTED EXISTING POLICIES & EFFECT OF CHANGES:
 --   - public.profiles: previously had "Profiles: select/insert/update/delete own"
 --     without blocking authenticated users from updating plan_name or
---     storage_limit_bytes. Effect: revokes anon access, restricts UPDATE columns
---     and attaches trg_protect_profile_privileged_fields.
+--     storage_limit_bytes. Effect: revokes anon access, restricts UPDATE columns,
+--     attaches trg_protect_profile_privileged_fields, and syncs verified auth email.
 --   - public.folders, files, shared_links, albums, album_items, playlists,
---     playlist_items, user_contacts, user_notes, user_devices (plus legacy
---     contacts, notes, sync_configs if present): drops any legacy/unknown policies
---     via pg_policies loop, revokes anon, enforces TO authenticated auth.uid() = user_id
---     plus foreign-key ownership checks and immutable user_id triggers.
---   - storage.objects (bucket 'kadam-cloud-files'): audits existing storage policies
---     targeting kadam-cloud-files, drops them cleanly, inspects owner/owner_id
---     types, and recreates strict TO authenticated SELECT/INSERT/UPDATE(WITH CHECK)/DELETE
---     policies + path traversal & prefix checks.
+--     playlist_items, user_devices (plus legacy contacts, notes, sync_configs
+--     if present): drops any legacy/unknown policies via pg_policies loop, revokes
+--     anon, enforces TO authenticated auth.uid() = user_id plus foreign-key
+--     ownership checks and immutable user_id triggers.
+--   - public.shared_link_secrets: encrypted token vault locked strictly to service_role.
+--   - storage.objects (bucket 'kadam-cloud-files'): inspects ALL storage.objects
+--     policies (logging any unscoped policies lacking bucket_id filtering into
+--     security_migration_conflicts), drops policies targeting kadam-cloud-files,
+--     inspects owner/owner_id types, recreates strict TO authenticated
+--     SELECT/INSERT/UPDATE(WITH CHECK)/DELETE policies, and adds RESTRICTIVE
+--     policies to block bypass by any legacy permissive policy.
 --
--- PRE-FLIGHT & SAFE EXECUTION ORDER (DO NOT SKIP):
---   Step 1 (Backup):
+-- EXECUTION ORDER:
+--   0. Fresh project only: apply supabase/schema.sql first (superseded draft
+--      20261212_p2_p3_security_hardening.sql must NEVER be executed).
+--   1. Backup:
 --     pg_dump --schema=public --schema=auth --format=custom \
 --       -f kadam_cloud_pre_hardening02_backup.dump "$SUPABASE_DB_URL"
---   Step 2 (Read-Only Inspection):
+--   2. Read-Only Inspection:
 --     Execute supabase/migrations/20261212_02_preflight_readonly_inspection.sql
 --     and confirm existing policies, grants, storage owner/owner_id, and whether
 --     any duplicate normalized share tokens or unsafe paths exist.
---   Step 3 (Resolve Duplicates If Reported):
+--   3. Resolve Duplicates If Reported:
 --     If Step 2 reports duplicate normalized share tokens, manually revoke or
 --     rotate duplicates before running Step 4 (this migration aborts cleanly on
 --     duplicates without deleting or overwriting rows).
---   Step 4 (Atomic Migration Execution):
+--   4. Atomic Migration Execution:
 --     Run this file inside its single BEGIN; ... COMMIT; transaction after
 --     explicit production approval.
---   Step 5 (Post-Migration Audit):
+--   5. Post-Migration Audit:
 --     SELECT * FROM public.security_migration_conflicts ORDER BY detected_at DESC;
 --     Verify client Web + Android flows (sign-in, upload, update, share, pairing).
 -- =============================================================================
@@ -91,12 +104,11 @@ declare
     'folders',
     'files',
     'shared_links',
+    'shared_link_secrets',
     'albums',
     'album_items',
     'playlists',
     'playlist_items',
-    'user_contacts',
-    'user_notes',
     'user_devices',
     'contacts',
     'notes',
@@ -139,25 +151,6 @@ alter table public.profiles
   add column if not exists country text not null default 'India',
   add column if not exists updated_at timestamptz not null default now();
 
-create table if not exists public.user_contacts (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  name text not null default '',
-  email text not null default '',
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-create index if not exists idx_user_contacts_user on public.user_contacts(user_id, created_at desc);
-
-create table if not exists public.user_notes (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  text text not null default '',
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-create index if not exists idx_user_notes_user on public.user_notes(user_id, created_at desc);
-
 create table if not exists public.user_devices (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -185,34 +178,6 @@ create table if not exists public.user_devices (
 );
 create index if not exists idx_user_devices_user on public.user_devices(user_id, created_at desc);
 
--- Align media collection schema with the Web client.
-alter table public.albums
-  add column if not exists description text not null default '',
-  add column if not exists cover_file_id uuid references public.files(id) on delete set null,
-  add column if not exists updated_at timestamptz not null default now();
-alter table public.album_items add column if not exists position integer not null default 0;
-create table if not exists public.playlists (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  name text not null, description text not null default '',
-  created_at timestamptz not null default now(), updated_at timestamptz not null default now()
-);
-create table if not exists public.playlist_items (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  playlist_id uuid not null references public.playlists(id) on delete cascade,
-  file_id uuid not null references public.files(id) on delete cascade,
-  position integer not null default 0, created_at timestamptz not null default now(),
-  constraint playlist_items_playlist_file_key unique (playlist_id, file_id)
-);
-alter table public.playlists enable row level security;
-alter table public.playlist_items enable row level security;
-revoke all on table public.playlists, public.playlist_items from public, anon;
-create index if not exists idx_playlist_items_user_position
-  on public.playlist_items(user_id, playlist_id, position, created_at);
-create index if not exists idx_album_items_user_position
-  on public.album_items(user_id, album_id, position, created_at);
-
 -- Non-destructive backfill from legacy auth.users.raw_user_meta_data
 update public.profiles p
 set
@@ -224,72 +189,8 @@ set
 from auth.users u
 where u.id = p.id;
 
--- Idempotent, non-overwriting backfill for user_contacts, user_notes, and user_devices
+-- Idempotent, non-overwriting backfill for user_devices from legacy auth.users.raw_user_meta_data
 -- Uses deterministic md5-based UUIDs for legacy non-UUID items and checks existing rows so re-runs never duplicate or overwrite data.
-insert into public.user_contacts (id, user_id, name, email, created_at, updated_at)
-select
-  case
-    when (elem->>'id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-      then (elem->>'id')::uuid
-    else md5(u.id::text || ':contact:' || coalesce(nullif(elem->>'id', ''), elem::text))::uuid
-  end,
-  u.id,
-  coalesce(elem->>'name', ''),
-  coalesce(elem->>'email', ''),
-  case
-    when coalesce(elem->>'createdAt', '') ~ '^\d{4}-\d{2}-\d{2}'
-      then (elem->>'createdAt')::timestamptz
-    else now()
-  end,
-  now()
-from auth.users u,
-lateral jsonb_array_elements(
-  case
-    when jsonb_typeof(u.raw_user_meta_data->'contacts') = 'array'
-      then u.raw_user_meta_data->'contacts'
-    else '[]'::jsonb
-  end
-) as elem
-where not exists (
-  select 1
-  from public.user_contacts uc
-  where uc.user_id = u.id
-    and uc.name = coalesce(elem->>'name', '')
-    and uc.email = coalesce(elem->>'email', '')
-)
-on conflict (id) do nothing;
-
-insert into public.user_notes (id, user_id, text, created_at, updated_at)
-select
-  case
-    when (elem->>'id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-      then (elem->>'id')::uuid
-    else md5(u.id::text || ':note:' || coalesce(nullif(elem->>'id', ''), elem::text))::uuid
-  end,
-  u.id,
-  coalesce(elem->>'text', ''),
-  case
-    when coalesce(elem->>'createdAt', '') ~ '^\d{4}-\d{2}-\d{2}'
-      then (elem->>'createdAt')::timestamptz
-    else now()
-  end,
-  now()
-from auth.users u,
-lateral jsonb_array_elements(
-  case
-    when jsonb_typeof(u.raw_user_meta_data->'notes') = 'array'
-      then u.raw_user_meta_data->'notes'
-    else '[]'::jsonb
-  end
-) as elem
-where not exists (
-  select 1
-  from public.user_notes un
-  where un.user_id = u.id
-    and un.text = coalesce(elem->>'text', '')
-)
-on conflict (id) do nothing;
-
 insert into public.user_devices (
   id,
   user_id,
@@ -412,9 +313,7 @@ begin
       raise exception 'Profile email must be updated through verified auth flow.' using errcode = '42501';
     end if;
     if new.plan_name is distinct from old.plan_name
-       or new.storage_limit_bytes is distinct from old.storage_limit_bytes
-       or to_jsonb(new)->>'plan' is distinct from to_jsonb(old)->>'plan'
-       or to_jsonb(new)->>'storage_quota_bytes' is distinct from to_jsonb(old)->>'storage_quota_bytes' then
+       or new.storage_limit_bytes is distinct from old.storage_limit_bytes then
       raise exception 'Billing plan and storage quota cannot be modified by client users.' using errcode = '42501';
     end if;
   end if;
@@ -427,6 +326,34 @@ create trigger trg_protect_profile_privileged_fields
   before update on public.profiles
   for each row execute procedure public.protect_profile_privileged_fields();
 
+-- Keep profiles.email automatically synchronized when Supabase Auth email changes
+create or replace function public.sync_profile_email_from_auth_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.email is not null then
+    update public.profiles
+    set email = new.email,
+        updated_at = now()
+    where id = new.id
+      and email is distinct from new.email;
+  end if;
+  return new;
+end;
+$$;
+
+do $$
+begin
+  execute 'drop trigger if exists on_auth_user_email_updated on auth.users';
+  execute 'create trigger on_auth_user_email_updated after insert or update of email on auth.users for each row execute procedure public.sync_profile_email_from_auth_user()';
+exception
+  when insufficient_privilege then
+    raise notice 'Skipped auth.users email sync trigger due to insufficient_privilege; server /api/auth/session handles email sync.';
+end $$;
+
 create policy "Profiles: select own"
   on public.profiles for select to authenticated using (auth.uid() = id);
 
@@ -436,13 +363,11 @@ create policy "Profiles: insert own"
     auth.uid() = id
     and plan_name = 'Free'
     and storage_limit_bytes = 21474836480
-    and coalesce(to_jsonb(profiles)->>'plan', 'Free') = 'Free'
-    and coalesce((to_jsonb(profiles)->>'storage_quota_bytes')::bigint, 21474836480) = 21474836480
     and (
       avatar_path is null
       or (
-        position('..' in avatar_path) = 0
-        and not (avatar_path ~* '%2e%2e')
+        not (avatar_path ~* '(^|/)(\.|%2e){1,2}(/|$)')
+        and not (avatar_path ~* '%2f|%5c')
         and left(avatar_path, 1) <> '/'
         and position(chr(92) in avatar_path) = 0
         and avatar_path like (auth.uid()::text || '/avatars/%')
@@ -458,8 +383,8 @@ create policy "Profiles: update own"
     and (
       avatar_path is null
       or (
-        position('..' in avatar_path) = 0
-        and not (avatar_path ~* '%2e%2e')
+        not (avatar_path ~* '(^|/)(\.|%2e){1,2}(/|$)')
+        and not (avatar_path ~* '%2f|%5c')
         and left(avatar_path, 1) <> '/'
         and position(chr(92) in avatar_path) = 0
         and avatar_path like (auth.uid()::text || '/avatars/%')
@@ -499,8 +424,8 @@ create trigger trg_files_immutable_user
 create policy "Files: select own" on public.files for select to authenticated using (auth.uid() = user_id);
 create policy "Files: insert own" on public.files for insert to authenticated with check (
   auth.uid() = user_id
-  and position('..' in files.storage_path) = 0
-  and not (files.storage_path ~* '%2e%2e')
+  and not (files.storage_path ~* '(^|/)(\.|%2e){1,2}(/|$)')
+  and not (files.storage_path ~* '%2f|%5c')
   and left(files.storage_path, 1) <> '/'
   and position(chr(92) in files.storage_path) = 0
   and split_part(regexp_replace(files.storage_path, '^kadam-cloud-files/', ''), '/', 1) = auth.uid()::text
@@ -511,8 +436,8 @@ create policy "Files: update own" on public.files for update to authenticated
   using (auth.uid() = user_id)
   with check (
     auth.uid() = user_id
-    and position('..' in files.storage_path) = 0
-    and not (files.storage_path ~* '%2e%2e')
+    and not (files.storage_path ~* '(^|/)(\.|%2e){1,2}(/|$)')
+    and not (files.storage_path ~* '%2f|%5c')
     and left(files.storage_path, 1) <> '/'
     and position(chr(92) in files.storage_path) = 0
     and split_part(regexp_replace(files.storage_path, '^kadam-cloud-files/', ''), '/', 1) = auth.uid()::text
@@ -539,6 +464,8 @@ create policy "Albums: update own" on public.albums for update to authenticated
   );
 create policy "Albums: delete own" on public.albums for delete to authenticated using (auth.uid() = user_id);
 
+alter table public.album_items add column if not exists position integer not null default 0;
+create index if not exists idx_album_items_order on public.album_items(album_id, position, created_at);
 grant select, insert, update, delete on table public.album_items to authenticated;
 drop trigger if exists trg_album_items_immutable_user on public.album_items;
 create trigger trg_album_items_immutable_user
@@ -569,6 +496,8 @@ create policy "Playlists: insert own" on public.playlists for insert to authenti
 create policy "Playlists: update own" on public.playlists for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
 create policy "Playlists: delete own" on public.playlists for delete to authenticated using (auth.uid() = user_id);
 
+alter table public.playlist_items add column if not exists position integer not null default 0;
+create index if not exists idx_playlist_items_order on public.playlist_items(playlist_id, position, created_at);
 grant select, insert, update, delete on table public.playlist_items to authenticated;
 drop trigger if exists trg_playlist_items_immutable_user on public.playlist_items;
 create trigger trg_playlist_items_immutable_user
@@ -615,8 +544,8 @@ declare
   v_has_is_active_col boolean;
   v_has_token_col boolean;
   v_has_share_token_col boolean;
-  v_token_mismatch_count integer := 0;
   v_has_signed_url_col boolean;
+  v_hash_expr text;
   v_dup record;
   v_dup_count integer := 0;
   v_dup_summary text := '';
@@ -651,7 +580,7 @@ begin
     where table_schema = 'public' and table_name = 'shared_links' and column_name = 'signed_url'
   ) into v_has_signed_url_col;
 
-  -- Safely add required canonical columns without overwriting existing legacy columns (e.g., item_name, signed_url)
+  -- Safely add required canonical columns without overwriting existing legacy columns (e.g., item_name, signed_url, share_token, token)
   execute '
     alter table public.shared_links
       add column if not exists token_hash text,
@@ -676,143 +605,62 @@ begin
     execute 'alter table public.shared_links alter column is_active set default true';
   end if;
 
-  -- Detect duplicate normalized tokens BEFORE hashing or creating idx_shared_links_token_hash.
+  -- Detect duplicate normalized tokens across token_hash, token, and share_token BEFORE hashing or creating idx_shared_links_token_hash.
   -- Never silently delete or overwrite conflicting rows.
+  v_hash_expr := 'nullif(trim(token_hash), '''')';
   if v_has_token_col then
-    for v_dup in
-      execute $q$
-        with candidates as (
-          select
-            id,
-            user_id,
-            coalesce(
-              nullif(trim(token_hash), ''),
-              case
-                when token is not null and trim(token) <> ''
-                  then encode(sha256(convert_to(trim(token), 'UTF8')), 'hex')
-                else null
-              end
-            ) as norm_hash
-          from public.shared_links
-        )
-        select
-          norm_hash,
-          count(*) as row_count,
-          string_agg(id::text, ', ' order by id::text) as conflict_ids,
-          string_agg(coalesce(user_id::text, 'null'), ', ' order by id::text) as conflict_users
-        from candidates
-        where norm_hash is not null
-        group by norm_hash
-        having count(*) > 1
-      $q$
-    loop
-      v_dup_count := v_dup_count + 1;
-      v_dup_summary := v_dup_summary
-        || format('[hash_prefix=%s count=%s ids=(%s) users=(%s)] ',
-                  left(v_dup.norm_hash, 12), v_dup.row_count, v_dup.conflict_ids, v_dup.conflict_users);
-      raise notice 'Duplicate normalized share token conflict: hash_prefix=%, count=%, row_ids=%, user_ids=%',
-        left(v_dup.norm_hash, 12), v_dup.row_count, v_dup.conflict_ids, v_dup.conflict_users;
-    end loop;
-  else
-    for v_dup in
-      execute $q$
-        select
-          trim(token_hash) as norm_hash,
-          count(*) as row_count,
-          string_agg(id::text, ', ' order by id::text) as conflict_ids,
-          string_agg(coalesce(user_id::text, 'null'), ', ' order by id::text) as conflict_users
-        from public.shared_links
-        where nullif(trim(token_hash), '') is not null
-        group by trim(token_hash)
-        having count(*) > 1
-      $q$
-    loop
-      v_dup_count := v_dup_count + 1;
-      v_dup_summary := v_dup_summary
-        || format('[hash_prefix=%s count=%s ids=(%s) users=(%s)] ',
-                  left(v_dup.norm_hash, 12), v_dup.row_count, v_dup.conflict_ids, v_dup.conflict_users);
-      raise notice 'Duplicate token_hash conflict: hash_prefix=%, count=%, row_ids=%, user_ids=%',
-        left(v_dup.norm_hash, 12), v_dup.row_count, v_dup.conflict_ids, v_dup.conflict_users;
-    end loop;
+    v_hash_expr := v_hash_expr || ', case when token is not null and trim(token) <> '''' then encode(sha256(convert_to(trim(token), ''UTF8'')), ''hex'') else null end';
+  end if;
+  if v_has_share_token_col then
+    v_hash_expr := v_hash_expr || ', case when share_token is not null and trim(share_token) <> '''' then encode(sha256(convert_to(trim(share_token), ''UTF8'')), ''hex'') else null end';
   end if;
 
-  -- Include the live legacy share_token column in duplicate and consistency checks.
-  if v_has_share_token_col then
-    if v_has_token_col then
-      execute $q$
-        select count(*) from public.shared_links s
-        where s.share_token is not null and trim(s.share_token) <> ''
-          and exists (
-            select 1 from public.shared_links x
-            where x.id <> s.id and (
-              nullif(trim(x.token_hash), '') = encode(sha256(convert_to(trim(s.share_token), 'UTF8')), 'hex')
-              or (x.token is not null and encode(sha256(convert_to(trim(x.token), 'UTF8')), 'hex') = encode(sha256(convert_to(trim(s.share_token), 'UTF8')), 'hex'))
-              or (x.share_token is not null and encode(sha256(convert_to(trim(x.share_token), 'UTF8')), 'hex') = encode(sha256(convert_to(trim(s.share_token), 'UTF8')), 'hex'))
-            )
-          )
-      $q$ into v_token_mismatch_count;
-    else
-      execute $q$
-        select count(*) from public.shared_links s
-        where s.share_token is not null and trim(s.share_token) <> ''
-          and exists (
-            select 1 from public.shared_links x
-            where x.id <> s.id and (
-              nullif(trim(x.token_hash), '') = encode(sha256(convert_to(trim(s.share_token), 'UTF8')), 'hex')
-              or (x.share_token is not null and encode(sha256(convert_to(trim(x.share_token), 'UTF8')), 'hex') = encode(sha256(convert_to(trim(s.share_token), 'UTF8')), 'hex'))
-            )
-          )
-      $q$ into v_token_mismatch_count;
-    end if;
-    if v_token_mismatch_count > 0 then
-      raise exception 'Migration 02 aborted: duplicate share_token conflicts with existing token records (% conflicts).', v_token_mismatch_count;
-    end if;
-    if v_has_token_col then
-      execute $q$
-        select count(*) from public.shared_links
-        where token is not null and share_token is not null and trim(token) <> trim(share_token)
-      $q$ into v_token_mismatch_count;
-      if v_token_mismatch_count > 0 then
-        raise exception 'Migration 02 aborted: token and share_token disagree in % row(s).', v_token_mismatch_count;
-      end if;
-      execute $q$
-        select count(*) from public.shared_links
-        where nullif(trim(token_hash), '') is not null
-          and token is not null and trim(token) <> ''
-          and token_hash <> encode(sha256(convert_to(trim(token), 'UTF8')), 'hex')
-      $q$ into v_token_mismatch_count;
-      if v_token_mismatch_count > 0 then
-        raise exception 'Migration 02 aborted: token_hash does not match token in % row(s).', v_token_mismatch_count;
-      end if;
-    end if;
-    execute $q$
-      select count(*) from public.shared_links
-      where nullif(trim(token_hash), '') is not null
-        and share_token is not null and trim(share_token) <> ''
-        and token_hash <> encode(sha256(convert_to(trim(share_token), 'UTF8')), 'hex')
-    $q$ into v_token_mismatch_count;
-    if v_token_mismatch_count > 0 then
-      raise exception 'Migration 02 aborted: token_hash does not match share_token in % row(s).', v_token_mismatch_count;
-    end if;
-  end if;
+  for v_dup in
+    execute format($q$
+      with candidates as (
+        select
+          id,
+          user_id,
+          coalesce(%s) as norm_hash
+        from public.shared_links
+      )
+      select
+        norm_hash,
+        count(*) as row_count,
+        string_agg(id::text, ', ' order by id::text) as conflict_ids,
+        string_agg(coalesce(user_id::text, 'null'), ', ' order by id::text) as conflict_users
+      from candidates
+      where norm_hash is not null
+      group by norm_hash
+      having count(*) > 1
+    $q$, v_hash_expr)
+  loop
+    v_dup_count := v_dup_count + 1;
+    v_dup_summary := v_dup_summary
+      || format('[hash_prefix=%s count=%s ids=(%s) users=(%s)] ',
+                left(v_dup.norm_hash, 12), v_dup.row_count, v_dup.conflict_ids, v_dup.conflict_users);
+    raise notice 'Duplicate normalized share token conflict: hash_prefix=%, count=%, row_ids=%, user_ids=%',
+      left(v_dup.norm_hash, 12), v_dup.row_count, v_dup.conflict_ids, v_dup.conflict_users;
+  end loop;
 
   if v_dup_count > 0 then
     raise exception 'Migration 02 aborted before creating unique index: detected % duplicate normalized share token group(s) in public.shared_links. Conflicting records were NOT deleted or overwritten: %. Review and revoke/rotate duplicate rows manually, then re-run.',
       v_dup_count, trim(v_dup_summary);
   end if;
 
-  -- Safe hash backfill and legacy plaintext scrub once duplicate check passes
+  -- Phase 1 Safe Migration Strategy (backward-compatible & non-breaking):
+  -- Backfill token_hash from any existing plaintext token or share_token while PRESERVING
+  -- existing legacy token values in shared_links (now protected by owner-only RLS + anon revoke)
+  -- so legacy Android/Web URLs remain recoverable without breaking distributed links.
   if v_has_token_col then
     execute 'alter table public.shared_links alter column token drop not null';
     execute $q$
       update public.shared_links
-      set token_hash = encode(sha256(convert_to(trim(token), 'UTF8')), 'hex'),
-          token = null
+      set token_hash = encode(sha256(convert_to(trim(token), 'UTF8')), 'hex')
       where token is not null
         and trim(token) <> ''
         and nullif(trim(token_hash), '') is null
     $q$;
-    execute 'update public.shared_links set token = null where token is not null and nullif(trim(token_hash), '''') is not null';
   end if;
 
   if v_has_share_token_col then
@@ -820,19 +668,38 @@ begin
     execute $q$
       update public.shared_links
       set token_hash = encode(sha256(convert_to(trim(share_token), 'UTF8')), 'hex')
-      where share_token is not null and trim(share_token) <> ''
+      where share_token is not null
+        and trim(share_token) <> ''
         and nullif(trim(token_hash), '') is null
     $q$;
-    execute 'update public.shared_links set share_token = null where share_token is not null and nullif(trim(token_hash), '''') is not null';
   end if;
 
+  -- Always clear static signed_url values so paused/revoked/expired links cannot be
+  -- bypassed via leaked pre-signed Storage URLs; backend issues short-lived 900s URLs.
   if v_has_signed_url_col then
     execute 'alter table public.shared_links alter column signed_url drop not null';
+    execute $q$
+      update public.shared_links
+      set signed_url = null
+      where signed_url is not null
+    $q$;
   end if;
 end $$;
 
 create unique index if not exists idx_shared_links_token_hash
   on public.shared_links(token_hash) where token_hash is not null;
+
+-- Encrypted server-only secret vault so owners keep permanent recoverable URLs across page reloads
+create table if not exists public.shared_link_secrets (
+  link_id uuid primary key references public.shared_links(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  token_ciphertext text not null,
+  updated_at timestamptz not null default now()
+);
+create index if not exists idx_shared_link_secrets_user on public.shared_link_secrets(user_id);
+alter table public.shared_link_secrets enable row level security;
+revoke all on table public.shared_link_secrets from public, anon, authenticated;
+grant all on table public.shared_link_secrets to service_role;
 
 create or replace function public.protect_shared_link_columns()
 returns trigger
@@ -849,6 +716,10 @@ begin
     end if;
     if new.view_count is distinct from old.view_count then
       raise exception 'Share link view_count cannot be modified by clients.' using errcode = '42501';
+    end if;
+    if (to_jsonb(new)->>'token') is distinct from (to_jsonb(old)->>'token')
+       or (to_jsonb(new)->>'share_token') is distinct from (to_jsonb(old)->>'share_token') then
+      raise exception 'Legacy share link token column cannot be modified by clients.' using errcode = '42501';
     end if;
   end if;
   return new;
@@ -877,10 +748,17 @@ grant execute on function public.increment_share_view_count(uuid) to service_rol
 
 revoke all on table public.shared_links from public, anon, authenticated;
 grant select, delete on table public.shared_links to authenticated;
-grant insert (user_id, file_id, folder_id, item_name, token_hash, is_public, expires_at, allow_download)
-  on table public.shared_links to authenticated;
-grant update (is_public, expires_at, token_hash, allow_download)
-  on table public.shared_links to authenticated;
+grant insert (user_id, file_id, folder_id, token_hash, is_public, expires_at) on table public.shared_links to authenticated;
+do $$
+begin
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'shared_links' and column_name = 'item_name') then
+    execute 'grant insert (item_name) on table public.shared_links to authenticated';
+  end if;
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'shared_links' and column_name = 'allow_download') then
+    execute 'grant insert (allow_download) on table public.shared_links to authenticated';
+  end if;
+end $$;
+grant update (is_public, expires_at, token_hash) on table public.shared_links to authenticated;
 
 do $$
 begin
@@ -905,8 +783,6 @@ create policy "Shared links: insert own"
   on public.shared_links for insert to authenticated
   with check (
     auth.uid() = user_id
-    and length(token_hash) = 64
-    and token_hash !~ '[^0-9a-f]'
     and coalesce(view_count, 0) = 0
     and (
       (file_id is not null and folder_id is null and exists (select 1 from public.files f where f.id = shared_links.file_id and f.user_id = auth.uid()))
@@ -931,32 +807,8 @@ create policy "Shared links: delete own"
   on public.shared_links for delete to authenticated using (auth.uid() = user_id);
 
 -- -----------------------------------------------------------------------------
--- 7. User Contacts, User Notes, User Devices + Any Existing Legacy Tables
+-- 7. User Devices + Any Existing Legacy Tables
 -- -----------------------------------------------------------------------------
-alter table public.user_contacts enable row level security;
-revoke all on table public.user_contacts from public, anon;
-grant select, insert, update, delete on table public.user_contacts to authenticated;
-drop trigger if exists trg_user_contacts_immutable_user on public.user_contacts;
-create trigger trg_user_contacts_immutable_user
-  before update on public.user_contacts for each row execute procedure public.enforce_immutable_user_id();
-
-create policy "User contacts: select own" on public.user_contacts for select to authenticated using (auth.uid() = user_id);
-create policy "User contacts: insert own" on public.user_contacts for insert to authenticated with check (auth.uid() = user_id);
-create policy "User contacts: update own" on public.user_contacts for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "User contacts: delete own" on public.user_contacts for delete to authenticated using (auth.uid() = user_id);
-
-alter table public.user_notes enable row level security;
-revoke all on table public.user_notes from public, anon;
-grant select, insert, update, delete on table public.user_notes to authenticated;
-drop trigger if exists trg_user_notes_immutable_user on public.user_notes;
-create trigger trg_user_notes_immutable_user
-  before update on public.user_notes for each row execute procedure public.enforce_immutable_user_id();
-
-create policy "User notes: select own" on public.user_notes for select to authenticated using (auth.uid() = user_id);
-create policy "User notes: insert own" on public.user_notes for insert to authenticated with check (auth.uid() = user_id);
-create policy "User notes: update own" on public.user_notes for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "User notes: delete own" on public.user_notes for delete to authenticated using (auth.uid() = user_id);
-
 alter table public.user_devices enable row level security;
 revoke all on table public.user_devices from public, anon;
 grant select, insert, update, delete on table public.user_devices to authenticated;
@@ -991,10 +843,10 @@ begin
         execute format('grant select, insert, update, delete on table public.%I to authenticated', v_legacy);
         execute format('drop trigger if exists trg_%I_immutable_user on public.%I', v_legacy, v_legacy);
         execute format('create trigger trg_%I_immutable_user before update on public.%I for each row execute procedure public.enforce_immutable_user_id()', v_legacy, v_legacy);
-        execute format('create policy %I on public.%I for select to authenticated using (auth.uid() = user_id)', v_legacy || ': select own', v_legacy);
-        execute format('create policy %I on public.%I for insert to authenticated with check (auth.uid() = user_id)', v_legacy || ': insert own', v_legacy);
-        execute format('create policy %I on public.%I for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)', v_legacy || ': update own', v_legacy);
-        execute format('create policy %I on public.%I for delete to authenticated using (auth.uid() = user_id)', v_legacy || ': delete own', v_legacy);
+        execute format('create policy %L on public.%I for select to authenticated using (auth.uid() = user_id)', v_legacy || ': select own', v_legacy);
+        execute format('create policy %L on public.%I for insert to authenticated with check (auth.uid() = user_id)', v_legacy || ': insert own', v_legacy);
+        execute format('create policy %L on public.%I for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)', v_legacy || ': update own', v_legacy);
+        execute format('create policy %L on public.%I for delete to authenticated using (auth.uid() = user_id)', v_legacy || ': delete own', v_legacy);
       else
         raise notice 'Legacy table public.% exists without user_id column; keeping default-deny RLS.', v_legacy;
       end if;
@@ -1230,8 +1082,8 @@ begin
   from public.files f
   where f.storage_path is null
      or trim(f.storage_path) = ''
-     or position('..' in f.storage_path) > 0
-     or f.storage_path ~* '%2e%2e'
+     or f.storage_path ~* '(^|/)(\.|%2e){1,2}(/|$)'
+     or f.storage_path ~* '%2f|%5c'
      or left(f.storage_path, 1) = '/'
      or position(chr(92) in f.storage_path) > 0
      or split_part(regexp_replace(f.storage_path, '^kadam-cloud-files/', ''), '/', 1) <> f.user_id::text
@@ -1248,8 +1100,8 @@ begin
   from public.profiles p
   where p.avatar_path is not null
     and (
-      position('..' in p.avatar_path) > 0
-      or p.avatar_path ~* '%2e%2e'
+      p.avatar_path ~* '(^|/)(\.|%2e){1,2}(/|$)'
+      or p.avatar_path ~* '%2f|%5c'
       or left(p.avatar_path, 1) = '/'
       or position(chr(92) in p.avatar_path) > 0
       or p.avatar_path not like (p.id::text || '/avatars/%')
@@ -1267,8 +1119,8 @@ begin
     from storage.objects o
     where o.bucket_id = 'kadam-cloud-files'
       and (
-        position('..' in o.name) > 0
-        or o.name ~* '%%2e%%2e'
+        o.name ~* '(^|/)(\.|%%2e){1,2}(/|$)'
+        or o.name ~* '%%2f|%%5c'
         or left(o.name, 1) = '/'
         or position(chr(92) in o.name) > 0
         or nullif(split_part(o.name, '/', 2), '') is null
@@ -1276,29 +1128,49 @@ begin
       )
   $c$, v_storage_owner_mismatch);
 
+  -- Inspect ALL existing storage.objects policies (including policies NOT mentioning kadam-cloud-files)
+  for v_pol in
+    select policyname, cmd, permissive, roles, qual, with_check
+    from pg_policies
+    where schemaname = 'storage'
+      and tablename = 'objects'
+    order by policyname
+  loop
+    raise notice 'Existing storage.objects policy: name=%, cmd=%, permissive=%, roles=%',
+      v_pol.policyname, v_pol.cmd, v_pol.permissive, v_pol.roles;
+
+    if (
+      v_pol.policyname ilike '%kadam-cloud-files%'
+      or coalesce(v_pol.qual, '') ilike '%kadam-cloud-files%'
+      or coalesce(v_pol.with_check, '') ilike '%kadam-cloud-files%'
+    ) then
+      raise notice 'Dropping kadam-cloud-files storage.objects policy % (cmd=%)', v_pol.policyname, v_pol.cmd;
+      execute format('drop policy if exists %I on storage.objects', v_pol.policyname);
+    elsif coalesce(v_pol.qual, '') !~* '\bbucket_id\b'
+      and coalesce(v_pol.with_check, '') !~* '\bbucket_id\b'
+      and v_pol.permissive = 'PERMISSIVE'
+    then
+      insert into public.security_migration_conflicts (conflict_type, table_name, record_id, user_id, detail, resolution_hint)
+      values (
+        'unscoped_storage_policy',
+        'storage.objects',
+        v_pol.policyname,
+        null,
+        format('Permissive policy %s (cmd=%s, roles=%s) has no bucket_id scope; RESTRICTIVE kadam-cloud-files policies block bypass.',
+               v_pol.policyname, v_pol.cmd, v_pol.roles),
+        'Review policy on storage.objects and scope it explicitly to its intended bucket_id.'
+      );
+    end if;
+  end loop;
+
   select count(*) into v_conflict_count
   from public.security_migration_conflicts
   where migration_name = '20261212_02_comprehensive_security_hardening';
 
   if v_conflict_count > 0 then
-    raise notice 'Migration 02 recorded % unsafe storage path conflict(s) in public.security_migration_conflicts without deleting or overwriting any rows.',
+    raise notice 'Migration 02 recorded % storage/path notice(s) in public.security_migration_conflicts without deleting any rows.',
       v_conflict_count;
   end if;
-
-  for v_pol in
-    select policyname, cmd
-    from pg_policies
-    where schemaname = 'storage'
-      and tablename = 'objects'
-      and (
-        policyname ilike '%kadam-cloud-files%'
-        or coalesce(qual, '') ilike '%kadam-cloud-files%'
-        or coalesce(with_check, '') ilike '%kadam-cloud-files%'
-      )
-  loop
-    raise notice 'Dropping existing storage.objects policy % (cmd=%)', v_pol.policyname, v_pol.cmd;
-    execute format('drop policy if exists %I on storage.objects', v_pol.policyname);
-  end loop;
 
   execute format($p$
     create policy "Storage: read own kadam-cloud-files"
@@ -1309,8 +1181,8 @@ begin
         and auth.uid() is not null
         and auth.uid()::text = (storage.foldername(name))[1]
         %s
-        and position('..' in name) = 0
-        and not (name ~* '%%2e%%2e')
+        and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+        and not (name ~* '%%2f|%%5c')
         and left(name, 1) <> '/'
         and position(chr(92) in name) = 0
       )
@@ -1325,8 +1197,8 @@ begin
         and auth.uid() is not null
         and auth.uid()::text = (storage.foldername(name))[1]
         %s
-        and position('..' in name) = 0
-        and not (name ~* '%%2e%%2e')
+        and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+        and not (name ~* '%%2f|%%5c')
         and left(name, 1) <> '/'
         and position(chr(92) in name) = 0
         and nullif(split_part(name, '/', 2), '') is not null
@@ -1342,8 +1214,8 @@ begin
         and auth.uid() is not null
         and auth.uid()::text = (storage.foldername(name))[1]
         %s
-        and position('..' in name) = 0
-        and not (name ~* '%%2e%%2e')
+        and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+        and not (name ~* '%%2f|%%5c')
         and left(name, 1) <> '/'
         and position(chr(92) in name) = 0
       )
@@ -1352,8 +1224,8 @@ begin
         and auth.uid() is not null
         and auth.uid()::text = (storage.foldername(name))[1]
         %s
-        and position('..' in name) = 0
-        and not (name ~* '%%2e%%2e')
+        and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+        and not (name ~* '%%2f|%%5c')
         and left(name, 1) <> '/'
         and position(chr(92) in name) = 0
         and nullif(split_part(name, '/', 2), '') is not null
@@ -1369,12 +1241,74 @@ begin
         and auth.uid() is not null
         and auth.uid()::text = (storage.foldername(name))[1]
         %s
-        and position('..' in name) = 0
-        and not (name ~* '%%2e%%2e')
+        and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+        and not (name ~* '%%2f|%%5c')
         and left(name, 1) <> '/'
         and position(chr(92) in name) = 0
       )
   $p$, v_owner_using);
+
+  -- Defense-in-depth RESTRICTIVE policies: even if a legacy permissive storage.objects
+  -- policy does not mention kadam-cloud-files, these block anon & cross-user access/ownership changes.
+  execute format($p$
+    create policy "Storage: restrict kadam-cloud-files access"
+      on storage.objects as restrictive
+      for all
+      to public
+      using (
+        bucket_id <> 'kadam-cloud-files'
+        or (
+          auth.uid() is not null
+          and auth.uid()::text = (storage.foldername(name))[1]
+          %s
+          and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+          and not (name ~* '%%2f|%%5c')
+          and left(name, 1) <> '/'
+          and position(chr(92) in name) = 0
+        )
+      )
+      with check (
+        bucket_id <> 'kadam-cloud-files'
+        or (
+          auth.uid() is not null
+          and auth.uid()::text = (storage.foldername(name))[1]
+          %s
+          and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+          and not (name ~* '%%2f|%%5c')
+          and left(name, 1) <> '/'
+          and position(chr(92) in name) = 0
+          and nullif(split_part(name, '/', 2), '') is not null
+        )
+      )
+  $p$, v_owner_using, v_owner_using);
+
+  execute format($p$
+    create policy "Storage: restrict kadam-cloud-files update ownership"
+      on storage.objects as restrictive
+      for update
+      to public
+      using (
+        bucket_id <> 'kadam-cloud-files'
+        or (
+          auth.uid() is not null
+          and auth.uid()::text = (storage.foldername(name))[1]
+          %s
+        )
+      )
+      with check (
+        bucket_id <> 'kadam-cloud-files'
+        or (
+          auth.uid() is not null
+          and auth.uid()::text = (storage.foldername(name))[1]
+          %s
+          and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+          and not (name ~* '%%2f|%%5c')
+          and left(name, 1) <> '/'
+          and position(chr(92) in name) = 0
+          and nullif(split_part(name, '/', 2), '') is not null
+        )
+      )
+  $p$, v_owner_using, v_owner_check);
 end $$;
 
 commit;
@@ -1382,17 +1316,18 @@ commit;
 -- =============================================================================
 -- ROLLBACK & RECOVERY STRATEGY:
 --   1. Full recovery (recommended — restores prior policies, grants, triggers,
---      cleared legacy token values and table structures atomically):
+--      cleared signed_url values, and table structures atomically):
 --      pg_restore --clean --if-exists -d "$SUPABASE_DB_URL" kadam_cloud_pre_hardening02_backup.dump
 --   2. Emergency trigger/function rollback (if rolling back only DB-side
 --      protections without full pg_restore):
 --      drop trigger if exists trg_protect_profile_privileged_fields on public.profiles;
 --      drop trigger if exists trg_protect_shared_link_columns on public.shared_links;
+--      drop function if exists public.sync_profile_email_from_auth_user();
 --      drop function if exists public.confirm_device_pairing(uuid, text, text, jsonb);
 --      drop function if exists public.consume_rate_limit(text, integer, integer);
 --      drop function if exists public.increment_share_view_count(uuid);
 --   3. Note on legacy share tokens:
---      Because Section 6 clears plaintext token columns only after hashing
---      into token_hash, legacy plaintext tokens can be recovered only from the
---      Step 1 pg_dump backup (shared_links still resolves hashed tokens cleanly).
+--      Phase 1 preserves existing shared_links.token values alongside token_hash
+--      so all existing distributed links keep working seamlessly after reload.
+--      Cleared static signed_url values can be restored from the Step 1 backup if needed.
 -- =============================================================================

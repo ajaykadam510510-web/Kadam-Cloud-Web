@@ -34,12 +34,13 @@ import { isOwnedStoragePath, resolveShareLinkFromClient } from './shareResolutio
 import { isMissingTableOrColumnError, sanitizeSupabaseError } from './errorSanitizer';
 import { generateSecureShareToken, hashShareToken } from './shareToken';
 import { validateStrongPassword } from './passwordPolicy';
-import type { CloudContact, CloudNote } from '../types/cloud';
 import {
   extractExifFromBlobOrBuffer,
   isExifCandidateNameOrMime,
   setCachedExifMetadata,
 } from './exifMetadata';
+
+const SHARE_TOKEN_CACHE_PREFIX = 'kadam_share_tokens_v1_';
 
 export function mapFolderRow(r: Record<string, any>): CloudFolder {
   const trashMeta = detectRowTrashMetadata(r);
@@ -208,6 +209,102 @@ export class CloudClient {
 
   private normalizeUuid(raw: unknown): string {
     return this.isUuid(raw) ? raw.trim() : crypto.randomUUID();
+  }
+
+  private getShareTokenCacheKey(userId: string): string {
+    return `${SHARE_TOKEN_CACHE_PREFIX}${userId}`;
+  }
+
+  private readCachedShareTokens(userId: string): Record<string, string> {
+    if (!userId || typeof window === 'undefined' || !window.localStorage) return {};
+    try {
+      const raw = window.localStorage.getItem(this.getShareTokenCacheKey(userId));
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const cleaned: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'string' && v.trim()) {
+          cleaned[k] = v.trim();
+        }
+      }
+      return cleaned;
+    } catch {
+      return {};
+    }
+  }
+
+  private cacheShareToken(userId: string, shareId: string, token: string): void {
+    const cleanToken = (token || '').trim();
+    if (!shareId || !cleanToken) return;
+    this.ephemeralShareTokens.set(shareId, cleanToken);
+    if (!userId || typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      const existing = this.readCachedShareTokens(userId);
+      existing[shareId] = cleanToken;
+      window.localStorage.setItem(this.getShareTokenCacheKey(userId), JSON.stringify(existing));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  private removeCachedShareToken(userId: string, shareId: string): void {
+    if (!shareId) return;
+    this.ephemeralShareTokens.delete(shareId);
+    if (!userId || typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      const existing = this.readCachedShareTokens(userId);
+      if (shareId in existing) {
+        delete existing[shareId];
+        window.localStorage.setItem(this.getShareTokenCacheKey(userId), JSON.stringify(existing));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private clearCachedShareTokens(userId?: string): void {
+    this.ephemeralShareTokens.clear();
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      if (userId) {
+        window.localStorage.removeItem(this.getShareTokenCacheKey(userId));
+      } else if (typeof window.localStorage.length === 'number' && typeof window.localStorage.key === 'function') {
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const key = window.localStorage.key(i);
+          if (key && key.startsWith(SHARE_TOKEN_CACHE_PREFIX)) {
+            keysToRemove.push(key);
+          }
+        }
+        for (const k of keysToRemove) {
+          window.localStorage.removeItem(k);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private async persistOwnerShareSecret(shareId: string, token: string): Promise<void> {
+    const cleanToken = (token || '').trim();
+    if (!shareId || !cleanToken || typeof fetch !== 'function') return;
+    try {
+      const sb = this.getSupabase();
+      const { data } = await sb.auth.getSession();
+      const accessToken = data.session?.access_token;
+      if (!accessToken) return;
+      await fetch(`/api/share-links/${encodeURIComponent(shareId)}/secret`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ token: cleanToken }),
+      });
+    } catch {
+      // Non-fatal if vault route is unavailable in offline tests
+    }
   }
 
   private sanitizeOwnedAvatarPath(
@@ -565,25 +662,22 @@ export class CloudClient {
     const [
       { data, error },
       { data: authData },
-      contactsRes,
-      notesRes,
       devicesRes,
     ] = await Promise.all([
       sb.from('profiles').select('*').eq('id', verifiedUid).maybeSingle(),
       sb.auth.getUser(),
-      sb.from('user_contacts').select('*').eq('user_id', verifiedUid).order('created_at', { ascending: false }),
-      sb.from('user_notes').select('*').eq('user_id', verifiedUid).order('created_at', { ascending: false }),
       sb.from('user_devices').select('*').eq('user_id', verifiedUid).order('created_at', { ascending: false }),
     ]);
     let row = data;
+    const verifiedAuthEmail = authData?.user?.email || email || row?.email || '';
 
     if (!row && !error) {
       const inserted = await sb
         .from('profiles')
         .insert({
           id: verifiedUid,
-          email,
-          full_name: fallbackName || email.split('@')[0] || 'User',
+          email: verifiedAuthEmail,
+          full_name: fallbackName || (verifiedAuthEmail ? verifiedAuthEmail.split('@')[0] : '') || 'User',
           plan_name: 'Free',
           storage_limit_bytes: 21474836480,
         })
@@ -611,8 +705,6 @@ export class CloudClient {
     const resolvedAvatarPath = this.sanitizeOwnedAvatarPath(uid, row?.avatar_path, bucket);
     const avatarUrl = await this.resolveAvatarUrl(uid, resolvedAvatarPath);
 
-    const contactsTableAvailable = !isMissingTableOrColumnError(contactsRes.error?.message || '');
-    const notesTableAvailable = !isMissingTableOrColumnError(notesRes.error?.message || '');
     const devicesTableAvailable = !isMissingTableOrColumnError(devicesRes.error?.message || '');
     const profileDobColumnsAvailable =
       Boolean(row) &&
@@ -631,27 +723,6 @@ export class CloudClient {
     } catch {
       // ignore
     }
-
-    let contactsList: CloudContact[] = contactsTableAvailable
-      ? (contactsRes.data || []).map((r: Record<string, any>) => ({
-          id: String(r.id),
-          name: String(r.name || ''),
-          email: String(r.email || ''),
-          createdAt: String(r.created_at || new Date().toISOString()),
-        }))
-      : Array.isArray(meta.contacts)
-        ? (meta.contacts as CloudContact[])
-        : [];
-
-    let notesList: CloudNote[] = notesTableAvailable
-      ? (notesRes.data || []).map((r: Record<string, any>) => ({
-          id: String(r.id),
-          text: String(r.text || ''),
-          createdAt: String(r.created_at || new Date().toISOString()),
-        }))
-      : Array.isArray(meta.notes)
-        ? (meta.notes as CloudNote[])
-        : [];
 
     let devicesList: CloudDeviceEntry[] = devicesTableAvailable
       ? (devicesRes.data || []).map((r: Record<string, any>) => this.mapDeviceRow(r))
@@ -684,77 +755,46 @@ export class CloudClient {
           ? meta.country
           : 'India';
 
-    // Non-destructive one-time migration from legacy auth.users.user_metadata / localStorage into RLS tables
+    // Non-destructive merge of non-duplicate legacy devices from user_metadata / localStorage into user_devices RLS table
     const metaScrubPatch: Record<string, unknown> = {};
-    if (contactsTableAvailable && Array.isArray(meta.contacts) && meta.contacts.length > 0) {
-      if (contactsList.length === 0) {
-        const rows = (meta.contacts as CloudContact[]).map((c) => ({
-          id: this.normalizeUuid(c.id),
-          user_id: uid,
-          name: String(c.name || ''),
-          email: String(c.email || ''),
-          created_at: c.createdAt || new Date().toISOString(),
-        }));
-        const { data: migratedContacts, error: migContactsErr } = await sb
-          .from('user_contacts')
-          .upsert(rows, { onConflict: 'id' })
-          .select('*');
-        if (!migContactsErr && migratedContacts) {
-          contactsList = migratedContacts.map((r: Record<string, any>) => ({
-            id: String(r.id),
-            name: String(r.name || ''),
-            email: String(r.email || ''),
-            createdAt: String(r.created_at || new Date().toISOString()),
-          }));
-          metaScrubPatch.contacts = null;
-        }
-      } else {
-        metaScrubPatch.contacts = null;
-      }
-    } else if (contactsTableAvailable && 'contacts' in meta && meta.contacts !== null) {
-      metaScrubPatch.contacts = null;
-    }
-
-    if (notesTableAvailable && Array.isArray(meta.notes) && meta.notes.length > 0) {
-      if (notesList.length === 0) {
-        const rows = (meta.notes as CloudNote[]).map((n) => ({
-          id: this.normalizeUuid(n.id),
-          user_id: uid,
-          text: String(n.text || ''),
-          created_at: n.createdAt || new Date().toISOString(),
-        }));
-        const { data: migratedNotes, error: migNotesErr } = await sb
-          .from('user_notes')
-          .upsert(rows, { onConflict: 'id' })
-          .select('*');
-        if (!migNotesErr && migratedNotes) {
-          notesList = migratedNotes.map((r: Record<string, any>) => ({
-            id: String(r.id),
-            text: String(r.text || ''),
-            createdAt: String(r.created_at || new Date().toISOString()),
-          }));
-          metaScrubPatch.notes = null;
-        }
-      } else {
-        metaScrubPatch.notes = null;
-      }
-    } else if (notesTableAvailable && 'notes' in meta && meta.notes !== null) {
-      metaScrubPatch.notes = null;
-    }
-
     const legacyDeviceSource =
       Array.isArray(meta.devices) && meta.devices.length > 0
         ? (meta.devices as CloudDeviceEntry[])
         : legacyDevices;
     if (devicesTableAvailable && legacyDeviceSource.length > 0) {
-      if (devicesList.length === 0) {
-        const rows = legacyDeviceSource.map((d) => this.toDeviceRow(uid, d));
+      const existingIds = new Set(devicesList.map((d) => d.id));
+      const existingIdentifiers = new Set(
+        devicesList.map((d) => (d.deviceIdentifier || '').trim()).filter(Boolean)
+      );
+      const existingNamePairedKeys = new Set(
+        devicesList.map(
+          (d) => `${String(d.name || 'Device').trim().toLowerCase()}::${d.pairedAt || ''}`
+        )
+      );
+
+      const nonDuplicates = legacyDeviceSource.filter((d) => {
+        const normalizedId = this.isUuid(d.id) ? d.id.trim() : '';
+        if (normalizedId && existingIds.has(normalizedId)) return false;
+        const devIdent = (d.deviceIdentifier || '').trim();
+        if (devIdent && existingIdentifiers.has(devIdent)) return false;
+        const namePairedKey = `${String(d.name || 'Device').trim().toLowerCase()}::${d.pairedAt || ''}`;
+        if (existingNamePairedKeys.has(namePairedKey)) return false;
+        return true;
+      });
+
+      if (nonDuplicates.length > 0) {
+        const rows = nonDuplicates.map((d) => this.toDeviceRow(uid, d));
         const { data: migratedDevices, error: migDevErr } = await sb
           .from('user_devices')
           .upsert(rows, { onConflict: 'id' })
           .select('*');
         if (!migDevErr && migratedDevices) {
-          devicesList = migratedDevices.map((r: Record<string, any>) => this.mapDeviceRow(r));
+          const mergedById = new Map(devicesList.map((d) => [d.id, d]));
+          for (const raw of migratedDevices as Array<Record<string, any>>) {
+            const mapped = this.mapDeviceRow(raw);
+            mergedById.set(mapped.id, mapped);
+          }
+          devicesList = Array.from(mergedById.values());
           metaScrubPatch.devices = null;
           try {
             window.localStorage.removeItem(`kadam_devices_v1_${uid}`);
@@ -821,7 +861,11 @@ export class CloudClient {
       await sb.auth.updateUser({ data: metaScrubPatch }).catch(() => {});
     }
 
-    const resolvedFullName = row?.full_name || fallbackName || email.split('@')[0] || 'User';
+    const resolvedFullName =
+      row?.full_name ||
+      fallbackName ||
+      (verifiedAuthEmail ? verifiedAuthEmail.split('@')[0] : '') ||
+      'User';
     const nameParts = resolvedFullName.trim().split(/\s+/);
     const defaultFirst = nameParts[0] || '';
     const defaultLast = nameParts.slice(1).join(' ');
@@ -919,8 +963,8 @@ export class CloudClient {
         typeof meta.contact_verification === 'boolean' ? meta.contact_verification : false,
       soundNotifications:
         typeof meta.sound_notifications === 'boolean' ? meta.sound_notifications : true,
-      contacts: contactsList,
-      notes: notesList,
+      contacts: [],
+      notes: [],
       devices: devicesList,
       dismissedDeviceFolderIds: Array.isArray(meta.dismissed_device_folder_ids)
         ? meta.dismissed_device_folder_ids
@@ -929,7 +973,7 @@ export class CloudClient {
 
     return {
       id: uid,
-      email: row?.email || email,
+      email: verifiedAuthEmail,
       fullName: resolvedFullName,
       avatarPath: resolvedAvatarPath,
       avatarUrl,
@@ -1119,9 +1163,20 @@ export class CloudClient {
   async signOut(): Promise<void> {
     await this.init();
     const sb = this.getSupabase();
-    const { error } = await sb.auth.signOut();
-    if (error) {
-      throw new Error(formatSupabaseAuthError(error, 'Sign out failed'));
+    let uid: string | undefined;
+    try {
+      const { data } = await sb.auth.getSession();
+      uid = data.session?.user?.id || undefined;
+    } catch {
+      // ignore
+    }
+    try {
+      const { error } = await sb.auth.signOut();
+      if (error) {
+        throw new Error(formatSupabaseAuthError(error, 'Sign out failed'));
+      }
+    } finally {
+      this.clearCachedShareTokens(uid);
     }
   }
 
@@ -1221,7 +1276,7 @@ export class CloudClient {
   }
 
   private async syncCollectionRows(
-    table: 'user_contacts' | 'user_notes' | 'user_devices',
+    table: 'user_devices',
     ownerId: string,
     rows: Array<Record<string, unknown>>
   ): Promise<void> {
@@ -1378,31 +1433,9 @@ export class CloudClient {
       if (patch.country !== undefined) metaUpdates.country = null;
     }
 
-    // Store Contacts strictly in user_contacts RLS table (no auth.users.user_metadata fallback)
-    if (patch.contacts !== undefined) {
-      const rows = patch.contacts.map((c) => ({
-        id: this.normalizeUuid(c.id),
-        user_id: ownerId,
-        name: String(c.name || ''),
-        email: String(c.email || ''),
-        created_at: c.createdAt || new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      }));
-      await this.syncCollectionRows('user_contacts', ownerId, rows);
-      metaUpdates.contacts = null;
-    }
-
-    // Store Notes strictly in user_notes RLS table (no auth.users.user_metadata fallback)
-    if (patch.notes !== undefined) {
-      const rows = patch.notes.map((n) => ({
-        id: this.normalizeUuid(n.id),
-        user_id: ownerId,
-        text: String(n.text || ''),
-        created_at: n.createdAt || new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      }));
-      await this.syncCollectionRows('user_notes', ownerId, rows);
-      metaUpdates.notes = null;
+    // Contacts & Notes storage tables are not currently in use (never fire 404 REST writes or store in user_metadata)
+    if (patch.contacts !== undefined || patch.notes !== undefined) {
+      throw new Error('Contacts and Notes storage is not enabled in this workspace.');
     }
 
     // Store Devices strictly in user_devices RLS table (never write devices to localStorage or user_metadata)
@@ -1492,6 +1525,7 @@ export class CloudClient {
     } catch {
       // ignore
     }
+    this.clearCachedShareTokens(ownerId);
 
     await sb.auth.signOut().catch(() => {});
   }
@@ -1773,9 +1807,9 @@ export class CloudClient {
       filesRes,
       sharesRes,
       albumsRes,
-      albumItemsRes,
+      initialAlbumItemsRes,
       playlistsRes,
-      playlistItemsRes,
+      initialPlaylistItemsRes,
     ] = await Promise.all([
       sb.from('folders').select('*').eq('user_id', userId).order('name', { ascending: true }),
       sb.from('files').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
@@ -1789,6 +1823,7 @@ export class CloudClient {
         .from('album_items')
         .select('*')
         .eq('user_id', userId)
+        .order('position', { ascending: true })
         .order('created_at', { ascending: true }),
       sb
         .from('playlists')
@@ -1799,8 +1834,33 @@ export class CloudClient {
         .from('playlist_items')
         .select('*')
         .eq('user_id', userId)
-        .order('position', { ascending: true }),
+        .order('position', { ascending: true })
+        .order('created_at', { ascending: true }),
     ]);
+
+    let albumItemsRes = initialAlbumItemsRes;
+    if (
+      albumItemsRes.error &&
+      isMissingTableOrColumnError(albumItemsRes.error.message || '')
+    ) {
+      albumItemsRes = await sb
+        .from('album_items')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: true });
+    }
+
+    let playlistItemsRes = initialPlaylistItemsRes;
+    if (
+      playlistItemsRes.error &&
+      isMissingTableOrColumnError(playlistItemsRes.error.message || '')
+    ) {
+      playlistItemsRes = await sb
+        .from('playlist_items')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: true });
+    }
 
     if (foldersRes.error) throw new Error(sanitizeSupabaseError(foldersRes.error, 'Unable to load folders.'));
     if (filesRes.error) throw new Error(sanitizeSupabaseError(filesRes.error, 'Unable to load files.'));
@@ -1813,14 +1873,27 @@ export class CloudClient {
 
     const files: CloudFile[] = (filesRes.data || []).map((r) => mapFileRow(r));
 
-    const shares: SharedLink[] = (sharesRes.data || []).map((r) => {
-      const mapped = mapShareRow(r);
-      if (!mapped.token) {
-        const cached = this.ephemeralShareTokens.get(mapped.id);
-        if (cached) mapped.token = cached;
-      }
-      return mapped;
-    });
+    const cachedShareTokens = this.readCachedShareTokens(userId);
+    const shares: SharedLink[] = await Promise.all(
+      (sharesRes.data || []).map(async (r) => {
+        const mapped = mapShareRow(r);
+        const expectedHash =
+          typeof r.token_hash === 'string' && r.token_hash.trim() ? r.token_hash.trim() : '';
+        if (mapped.token && expectedHash && (await hashShareToken(mapped.token)) !== expectedHash) {
+          mapped.token = '';
+        }
+        if (mapped.token) {
+          this.ephemeralShareTokens.set(mapped.id, mapped.token);
+        } else {
+          const cached = this.ephemeralShareTokens.get(mapped.id) || cachedShareTokens[mapped.id];
+          if (cached) {
+            mapped.token = cached;
+            this.ephemeralShareTokens.set(mapped.id, cached);
+          }
+        }
+        return mapped;
+      })
+    );
 
     const albumMap = new Map<string, string[]>();
     for (const item of albumItemsRes.data || []) {
@@ -2865,7 +2938,8 @@ export class CloudClient {
         if (data) {
           this.recordColumns('shared_links', [data]);
           const mapped = mapShareRow(data);
-          this.ephemeralShareTokens.set(mapped.id, token);
+          this.cacheShareToken(ownerId, mapped.id, token);
+          await this.persistOwnerShareSecret(mapped.id, token);
           return { ...mapped, token, signedUrl: undefined };
         }
         throw new Error('Share link creation succeeded without returning the link record.');
@@ -2888,7 +2962,7 @@ export class CloudClient {
       const notNullMatch = /null value in column "([^"]+)"/i.exec(lastMessage);
       if (notNullMatch?.[1]) {
         const requiredCol = notNullMatch[1];
-        if (requiredCol === 'token' || requiredCol === 'signed_url') {
+        if (requiredCol === 'token' || requiredCol === 'share_token' || requiredCol === 'signed_url') {
           throw new Error(
             'Legacy share-link schema constraints must be migrated before creating links.'
           );
@@ -2912,16 +2986,12 @@ export class CloudClient {
         if (existing) {
           this.recordColumns('shared_links', [existing]);
           const mapped = mapShareRow(existing);
-          const { error: rotateErr } = await sb
-            .from('shared_links')
-            .update({ token_hash: tokenHash })
-            .eq('id', mapped.id)
-            .eq('user_id', ownerId);
-          if (rotateErr) {
-            throw new Error(sanitizeSupabaseError(rotateErr, 'Unable to issue share token.'));
+          const recovered =
+            mapped.token || (await this.resolveExistingShareToken(mapped.id, ownerId)) || '';
+          if (recovered) {
+            this.cacheShareToken(ownerId, mapped.id, recovered);
           }
-          this.ephemeralShareTokens.set(mapped.id, token);
-          return { ...mapped, token, signedUrl: undefined };
+          return { ...mapped, token: recovered, signedUrl: undefined };
         }
       }
 
@@ -2929,6 +2999,66 @@ export class CloudClient {
     }
 
     throw new Error(sanitizeSupabaseError(lastMessage, 'Unable to create share link.'));
+  }
+
+  async resolveExistingShareToken(shareId: string, userId?: string): Promise<string | null> {
+    await this.init();
+    const sb = this.getSupabase();
+    const ownerId = await this.resolveVerifiedUserId(userId);
+
+    const ephemeral = this.ephemeralShareTokens.get(shareId);
+    if (ephemeral) return ephemeral;
+
+    const cached = this.readCachedShareTokens(ownerId)[shareId];
+    if (cached) {
+      this.ephemeralShareTokens.set(shareId, cached);
+      return cached;
+    }
+
+    if (typeof fetch === 'function') {
+      try {
+        const { data: sessionData } = await sb.auth.getSession();
+        const accessToken = sessionData.session?.access_token;
+        if (accessToken) {
+          const res = await fetch(`/api/share-links/${encodeURIComponent(shareId)}/token`, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+            cache: 'no-store',
+          });
+          if (res.ok) {
+            const body = (await res.json().catch(() => ({}))) as { token?: string };
+            if (typeof body.token === 'string' && body.token.trim()) {
+              const recovered = body.token.trim();
+              this.cacheShareToken(ownerId, shareId, recovered);
+              return recovered;
+            }
+          }
+        }
+      } catch {
+        // ignore network error and check legacy DB column fallback
+      }
+    }
+
+    const { data, error } = await sb
+      .from('shared_links')
+      .select('*')
+      .eq('id', shareId)
+      .eq('user_id', ownerId)
+      .maybeSingle();
+    if (!error && data) {
+      const mapped = mapShareRow(data);
+      if (mapped.token) {
+        const expectedHash =
+          typeof data.token_hash === 'string' && data.token_hash.trim()
+            ? data.token_hash.trim()
+            : '';
+        if (!expectedHash || (await hashShareToken(mapped.token)) === expectedHash) {
+          this.cacheShareToken(ownerId, shareId, mapped.token);
+          return mapped.token;
+        }
+      }
+    }
+
+    return null;
   }
 
   async rotateShareLinkToken(shareId: string, userId?: string): Promise<string> {
@@ -2945,7 +3075,8 @@ export class CloudClient {
     if (error) {
       throw new Error(sanitizeSupabaseError(error, 'Unable to refresh share link token.'));
     }
-    this.ephemeralShareTokens.set(shareId, token);
+    this.cacheShareToken(ownerId, shareId, token);
+    await this.persistOwnerShareSecret(shareId, token);
     return token;
   }
 
@@ -3080,6 +3211,7 @@ export class CloudClient {
       .eq('id', id)
       .eq('user_id', ownerId);
     if (error) throw new Error(sanitizeSupabaseError(error, 'Unable to revoke share link.'));
+    this.removeCachedShareToken(ownerId, id);
   }
 
   async createAlbum(userId: string, name: string, description: string): Promise<Album> {

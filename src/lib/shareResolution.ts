@@ -56,7 +56,7 @@ export function isOwnedStoragePath(
     storagePath.includes('\\') ||
     storagePath.includes('\0') ||
     storagePath.trim().startsWith('/') ||
-    /%2e%2e/i.test(storagePath)
+    /%2f|%5c/i.test(storagePath)
   ) {
     return false;
   }
@@ -64,7 +64,23 @@ export function isOwnedStoragePath(
   if (!cleanPath) return false;
   const segments = cleanPath.split('/');
   if (segments.length < 2) return false;
-  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return false;
+  if (
+    segments.some((seg) => {
+      if (!seg) return true;
+      if (/^(?:\.|%2e){1,2}$/i.test(seg)) return true;
+      try {
+        const decodedSeg = decodeURIComponent(seg);
+        if (decodedSeg === '.' || decodedSeg === '..' || decodedSeg.includes('/') || decodedSeg.includes('\\')) {
+          return true;
+        }
+      } catch {
+        return true;
+      }
+      return false;
+    })
+  ) {
+    return false;
+  }
   return segments[0] === cleanOwner;
 }
 
@@ -92,7 +108,7 @@ export async function resolveShareLinkFromClient(options: {
 
   const tokenHash = await hashShareToken(cleanToken);
 
-  // Prefer hashed token lookup (token_hash); only allow legacy plaintext token rows when token_hash is null/absent
+  // Prefer hashed token lookup (token_hash); allow legacy plaintext token / share_token rows only when token_hash is absent or matches
   let { data: link, error } = await client
     .from('shared_links')
     .select('*')
@@ -100,21 +116,43 @@ export async function resolveShareLinkFromClient(options: {
     .maybeSingle();
 
   if (!link && (!error || isMissingTableOrColumnError(String(error.message || '')))) {
-    const legacyRes = await client
-      .from('shared_links')
-      .select('*')
-      .eq('token', cleanToken)
-      .maybeSingle();
+    let sawValidLegacyColumn = false;
+    for (const legacyCol of ['token', 'share_token'] as const) {
+      const legacyRes = await client
+        .from('shared_links')
+        .select('*')
+        .eq(legacyCol, cleanToken)
+        .maybeSingle();
 
-    if (!legacyRes.error && legacyRes.data) {
-      const rowHash =
-        typeof legacyRes.data.token_hash === 'string' ? legacyRes.data.token_hash.trim() : '';
-      if (!rowHash || rowHash === tokenHash) {
-        link = legacyRes.data;
-        error = null;
+      if (!legacyRes.error) {
+        sawValidLegacyColumn = true;
+        if (legacyRes.data) {
+          const rowHash =
+            typeof legacyRes.data.token_hash === 'string' ? legacyRes.data.token_hash.trim() : '';
+          if (!rowHash || rowHash === tokenHash) {
+            link = legacyRes.data;
+            error = null;
+          }
+          break;
+        }
+        continue;
       }
-    } else if (legacyRes.error && error) {
+
+      if (isMissingTableOrColumnError(String(legacyRes.error.message || ''))) {
+        continue;
+      }
+
       error = legacyRes.error;
+      break;
+    }
+
+    if (
+      !link &&
+      sawValidLegacyColumn &&
+      error &&
+      isMissingTableOrColumnError(String(error.message || ''))
+    ) {
+      error = null;
     }
   }
 
