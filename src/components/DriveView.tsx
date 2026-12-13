@@ -116,6 +116,7 @@ interface DriveViewProps {
   onChangeViewMode: (mode: ViewMode) => void;
   loading: boolean;
   onUploadFiles: (files: File[]) => void;
+  onDropFiles?: (files: File[], targetFolderId: string | null) => void;
   onOpenNewFolder: () => void;
   onToggleFolderFavorite: (folder: CloudFolder) => void;
   onToggleFileFavorite: (file: CloudFile) => void;
@@ -326,6 +327,7 @@ export function DriveView({
   onChangeViewMode,
   loading,
   onUploadFiles,
+  onDropFiles,
   onOpenNewFolder,
   onToggleFolderFavorite,
   onToggleFileFavorite,
@@ -958,7 +960,13 @@ export function DriveView({
     setDraggingOver(false);
     if (mode !== 'drive') return;
     const dropped = Array.from(e.dataTransfer.files || []);
-    if (dropped.length > 0) onUploadFiles(dropped);
+    if (dropped.length > 0) {
+      if (onDropFiles) {
+        onDropFiles(dropped, currentFolderId);
+      } else {
+        onUploadFiles(dropped);
+      }
+    }
   };
 
   const inspectedItem = useMemo(() => {
@@ -983,11 +991,33 @@ export function DriveView({
   const currentFolderName =
     breadcrumbs.length > 0 ? breadcrumbs[breadcrumbs.length - 1].name : 'Cloud drive';
 
+  const dropOverlay = draggingOver && mode === 'drive' && (
+    <div className="pointer-events-none absolute inset-0 z-40 border-[1.5px] border-dashed border-[#A3A3A3] bg-black/75 flex flex-col items-center justify-center p-6 text-center">
+      <svg width="74" height="62" viewBox="0 0 74 62" fill="none" className="mb-3 drop-shadow-xl">
+        <path
+          d="M57 48H18.5C11.6 48 6 42.4 6 35.5C6 29.4 10.4 24.3 16.2 23.2C18.3 14.5 26.1 8 35.5 8C46.5 8 55.4 16.9 55.5 27.9C61.4 28.6 66 33.6 66 39.7C66 44.3 62 48 57 48Z"
+          fill="#262626"
+          stroke="#9E9E9E"
+          strokeWidth="1.4"
+        />
+        <path
+          d="M36 51V24M36 24L27.5 32.5M36 24L44.5 32.5"
+          stroke="#EE3237"
+          strokeWidth="5.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+      <p className="text-[19px] font-bold text-white tracking-tight">Drop to upload</p>
+      <span className="mt-3 px-6 py-2 rounded-full bg-[#EE3237] text-white text-[14px] font-bold shadow-lg">
+        {currentFolderName}
+      </span>
+    </div>
+  );
+
   return (
     <div
-      className={`flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-6 relative ${
-        draggingOver ? 'ring-2 ring-inset ring-[#4A90E2]/80 bg-[#18202C]/25' : ''
-      }`}
+      className="flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-6 relative"
       onDragEnter={(e) => {
         if (mode === 'drive' && isFileDragEvent(e)) {
           e.preventDefault();
@@ -1012,19 +1042,6 @@ export function DriveView({
       }}
       onDrop={handleDrop}
     >
-      {draggingOver && mode === 'drive' && (
-        <div className="pointer-events-none absolute inset-3 z-40 rounded-[8px] border-2 border-dashed border-[#4A90E2] bg-[#141414]/85 backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center">
-          <div className="w-12 h-12 rounded-full bg-[#242424] border border-[#383838] flex items-center justify-center mb-3 text-white">
-            <Upload size={22} />
-          </div>
-          <p className="text-[15px] font-semibold text-white">
-            Drop files to upload to {currentFolderName}
-          </p>
-          <p className="text-[12.5px] text-[#A3A3A3] mt-1">
-            Release to upload multiple files securely to your Cloud drive
-          </p>
-        </div>
-      )}
       <input
         ref={fileInputRef}
         type="file"
@@ -1038,7 +1055,8 @@ export function DriveView({
       />
 
       {/* Mobile Native View (< md) matching reference screenshots */}
-      <div className="md:hidden -mx-4 flex-1 flex flex-col min-h-0">
+      <div className="md:hidden -mx-4 flex-1 flex flex-col min-h-0 relative">
+        {dropOverlay}
         {/* Top Sliders Row + Page Heading */}
         <div className="px-4 pt-0.5 pb-2 shrink-0">
           <div className="flex items-center justify-between gap-2 min-h-[36px]">
@@ -2201,7 +2219,8 @@ export function DriveView({
       )}
 
       {/* Main Content + Optional Right Details Drawer */}
-      <div className="flex-1 flex gap-5 min-h-0 overflow-hidden">
+      <div className="flex-1 flex gap-5 min-h-0 overflow-hidden relative">
+        {dropOverlay}
         <div className="flex-1 overflow-y-auto min-w-0">
           {loading ? (
             <div className="divide-y divide-[#1E1E1E]">

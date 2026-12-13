@@ -804,7 +804,7 @@ export function FilePreviewModal({
     >
       {/* Top Bar matching reference screenshot */}
       <div className="relative h-[62px] px-4 md:px-5 bg-[#0F0F0F]/95 flex items-center justify-between gap-4 shrink-0 z-20">
-        {/* Top-Left Action Icons */}
+        {/* Top-Left Action Icons matching MEGA screenshot */}
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
@@ -814,20 +814,6 @@ export function FilePreviewModal({
             className="p-2 rounded-full text-[#E5E5E5] hover:text-white hover:bg-white/10 transition-colors"
           >
             <CircleArrowDown size={20} strokeWidth={1.75} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setInfoOpen((v) => !v)}
-            title="File details"
-            aria-label="Toggle file details"
-            className={`p-2 rounded-full transition-colors ${
-              infoOpen
-                ? 'text-white bg-white/15'
-                : 'text-[#E5E5E5] hover:text-white hover:bg-white/10'
-            }`}
-          >
-            <Info size={19} strokeWidth={1.75} />
           </button>
 
           {onShareFile && (
@@ -866,17 +852,17 @@ export function FilePreviewModal({
             </button>
 
             {moreOpen && (
-              <div className="absolute left-0 mt-1.5 w-52 bg-[#1E1E1E] border border-[#323232] rounded-[6px] shadow-2xl py-1.5 z-50 text-[13px]">
+              <div className="absolute left-0 mt-1.5 w-52 bg-[#212121] border border-[#343434] rounded-[8px] shadow-2xl py-1.5 z-50 text-[13px]">
                 <button
                   type="button"
                   onClick={() => {
                     setMoreOpen(false);
-                    onDownload(file);
+                    setInfoOpen((v) => !v);
                   }}
-                  className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2A2A2A] flex items-center gap-2.5"
+                  className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2E2E2E] flex items-center gap-2.5"
                 >
-                  <Download size={14} />
-                  <span>Download</span>
+                  <Info size={15} />
+                  <span>{infoOpen ? 'Hide info' : 'Info'}</span>
                 </button>
                 {onToggleFavorite && (
                   <button
@@ -885,13 +871,13 @@ export function FilePreviewModal({
                       setMoreOpen(false);
                       onToggleFavorite(file);
                     }}
-                    className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2A2A2A] flex items-center gap-2.5"
+                    className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2E2E2E] flex items-center gap-2.5"
                   >
                     <Heart
-                      size={14}
+                      size={15}
                       className={file.isFavorite ? 'fill-white text-white' : ''}
                     />
-                    <span>{file.isFavorite ? 'Remove from favourites' : 'Add to favourites'}</span>
+                    <span>{file.isFavorite ? 'Remove from favourites' : 'Favourite'}</span>
                   </button>
                 )}
                 {onAddToCollection && (file.category === 'image' || file.category === 'video' || file.category === 'audio') && (
@@ -901,9 +887,9 @@ export function FilePreviewModal({
                       setMoreOpen(false);
                       onAddToCollection(file);
                     }}
-                    className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2A2A2A] flex items-center gap-2.5"
+                    className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2E2E2E] flex items-center gap-2.5"
                   >
-                    <ImagePlus size={14} />
+                    <ImagePlus size={15} />
                     <span>{file.category === 'image' ? 'Add to album' : 'Add to playlist'}</span>
                   </button>
                 )}
@@ -911,16 +897,16 @@ export function FilePreviewModal({
                   type="button"
                   onClick={() => {
                     setMoreOpen(false);
-                    setInfoOpen((v) => !v);
+                    onDownload(file);
                   }}
-                  className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2A2A2A] flex items-center gap-2.5"
+                  className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2E2E2E] flex items-center gap-2.5"
                 >
-                  <Info size={14} />
-                  <span>{infoOpen ? 'Hide info' : 'File info'}</span>
+                  <Download size={15} />
+                  <span>Download</span>
                 </button>
                 {onTrashFile && (
                   <>
-                    <div className="my-1 border-t border-[#2D2D2D]" />
+                    <div className="my-1 border-t border-[#303030]" />
                     <button
                       type="button"
                       onClick={() => {
@@ -928,9 +914,9 @@ export function FilePreviewModal({
                         onTrashFile(file);
                         onClose();
                       }}
-                      className="w-full px-3.5 py-2 text-left text-[#F87171] hover:bg-[#2A2A2A] flex items-center gap-2.5"
+                      className="w-full px-3.5 py-2 text-left text-[#E5E5E5] hover:bg-[#2E2E2E] hover:text-[#F87171] flex items-center gap-2.5"
                     >
-                      <Trash2 size={14} />
+                      <Trash2 size={15} />
                       <span>Move to Rubbish bin</span>
                     </button>
                   </>
@@ -969,20 +955,22 @@ export function FilePreviewModal({
             onClick={goPrev}
             disabled={!hasPrev}
             aria-label="Previous file"
-            className={`absolute left-1.5 sm:left-3 md:left-5 z-20 p-2 sm:p-2.5 rounded-full transition-colors ${
+            className={`absolute left-3 md:left-4 z-30 w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
               hasPrev
-                ? 'text-[#E5E5E5] hover:text-white hover:bg-white/10'
-                : 'text-[#555555] cursor-not-allowed'
+                ? 'bg-black/60 text-white hover:bg-black/85'
+                : 'bg-black/30 text-[#555555] cursor-not-allowed'
             }`}
           >
-            <ArrowLeft size={20} strokeWidth={1.8} />
+            <ArrowLeft size={18} strokeWidth={2} />
           </button>
         )}
 
         <div
-          className={`w-full h-full flex items-center justify-center px-3 sm:px-14 py-2 overflow-hidden ${
-            canPanImage ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : ''
-          }`}
+          className={`w-full h-full flex items-center justify-center overflow-hidden ${
+            file.category === 'video' || file.category === 'pdf'
+              ? 'px-0 py-0'
+              : 'px-3 sm:px-14 py-2'
+          } ${canPanImage ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : ''}`}
           onMouseDown={(e) => {
             if (!canPanImage) return;
             dragOriginRef.current = {
@@ -1107,6 +1095,7 @@ export function FilePreviewModal({
             <PdfViewer
               url={url}
               fileName={displayName}
+              sizeBytes={file.sizeBytes}
               onDownload={() => onDownload(file)}
             />
           ) : isOfficeDocumentFile(displayName, file.mimeType) ? (
@@ -1150,13 +1139,13 @@ export function FilePreviewModal({
             onClick={goNext}
             disabled={!hasNext}
             aria-label="Next file"
-            className={`absolute right-1.5 sm:right-3 md:right-5 z-20 p-2 sm:p-2.5 rounded-full transition-colors ${
+            className={`absolute right-3 md:right-4 z-30 w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
               hasNext
-                ? 'text-[#E5E5E5] hover:text-white hover:bg-white/10'
-                : 'text-[#555555] cursor-not-allowed'
+                ? 'bg-black/60 text-white hover:bg-black/85'
+                : 'bg-black/30 text-[#555555] cursor-not-allowed'
             }`}
           >
-            <ArrowRight size={20} strokeWidth={1.8} />
+            <ArrowRight size={18} strokeWidth={2} />
           </button>
         )}
 
@@ -1254,7 +1243,8 @@ export function FilePreviewModal({
         )}
       </div>
 
-      {/* Bottom Controls Bar matching reference screenshot */}
+      {/* Bottom Controls Bar for non-video / non-PDF views */}
+      {file.category !== 'video' && file.category !== 'pdf' && (
       <div className="h-[56px] px-4 md:px-5 bg-[#0F0F0F]/95 flex items-center justify-between shrink-0 z-20">
         {/* Bottom-Left Slideshow Play/Pause */}
         <button
@@ -1382,6 +1372,7 @@ export function FilePreviewModal({
           {isFullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
         </button>
       </div>
+      )}
     </div>
   );
 }

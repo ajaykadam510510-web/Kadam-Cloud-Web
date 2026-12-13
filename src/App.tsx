@@ -1,14 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Loader2,
-  RefreshCw,
-  X,
-} from 'lucide-react';
-import {
   Album,
   AppPage,
   CloudFile,
@@ -44,8 +35,13 @@ import {
   SettingsSidebar,
   SettingsView,
 } from './components/SettingsView';
-import { formatBytes, setAppDateFormatMode, setAppLanguageMode } from './lib/format';
+import { setAppDateFormatMode, setAppLanguageMode } from './lib/format';
 import { LanguageModal } from './components/LanguageModal';
+import { TransfersPanel, TransferQueueItem } from './components/TransfersPanel';
+import {
+  shouldSkipDropDestinationPrompt,
+  UploadDestinationModal,
+} from './components/UploadDestinationModal';
 import {
   buildFolderMap,
   getDisplayFileName,
@@ -144,19 +140,14 @@ export default function App() {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [uploadQueue, setUploadQueue] = useState<
-    Array<{
-      id: string;
-      file: File;
-      folderId: string | null;
-      name: string;
-      sizeBytes: number;
-      status: 'uploading' | 'success' | 'error';
-      progressPct: number;
-      error?: string;
-    }>
-  >([]);
+  const [uploadQueue, setUploadQueue] = useState<TransferQueueItem[]>([]);
   const [uploadPanelMinimized, setUploadPanelMinimized] = useState(false);
+  const [transfersExpandedModal, setTransfersExpandedModal] = useState(false);
+  const [pendingDropPrompt, setPendingDropPrompt] = useState<{
+    files: File[];
+    initialFolderId: string | null;
+  } | null>(null);
+  const uploadAbortControllerRef = useRef<AbortController | null>(null);
 
   // Modals state
   const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -431,7 +422,9 @@ export default function App() {
     setErrorBanner(null);
     setUploadPanelMinimized(false);
 
-    // Group by target folder cleanly while preserving per-file state updates
+    const controller = new AbortController();
+    uploadAbortControllerRef.current = controller;
+
     const folderId = batchItems[0].folderId;
     const filesToUpload = batchItems.map((b) => b.file);
 
@@ -441,6 +434,7 @@ export default function App() {
         filesToUpload,
         folderId,
         {
+          signal: controller.signal,
           onFileState: (idx, state) => {
             const target = batchItems[idx];
             if (!target) return;
@@ -451,6 +445,7 @@ export default function App() {
                       ...item,
                       status: state.status,
                       progressPct: state.progressPct,
+                      loadedBytes: state.loadedBytes,
                       error: state.error,
                     }
                   : item
@@ -464,20 +459,26 @@ export default function App() {
       if (result.uploaded.length > 0) {
         await loadWorkspace(profile.id);
       }
-      if (result.failedCount > 0 && result.uploaded.length === 0) {
+      if (result.failedCount > 0 && result.uploaded.length === 0 && !controller.signal.aborted) {
         setErrorBanner(result.errors[0] || 'File upload failed');
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'File upload failed';
-      setErrorBanner(msg);
+      if (!controller.signal.aborted) {
+        setErrorBanner(msg);
+      }
       const idSet = new Set(batchItems.map((b) => b.id));
       setUploadQueue((prev) =>
         prev.map((item) =>
           idSet.has(item.id)
-            ? { ...item, status: 'error', progressPct: 0, error: msg }
+            ? { ...item, status: 'error', progressPct: 0, loadedBytes: 0, error: msg }
             : item
         )
       );
+    } finally {
+      if (uploadAbortControllerRef.current === controller) {
+        uploadAbortControllerRef.current = null;
+      }
     }
   };
 
@@ -490,13 +491,14 @@ export default function App() {
 
     const targetFolder =
       explicitFolderId !== undefined ? explicitFolderId : activePage === 'drive' ? currentFolderId : null;
-    const batch = pickedFiles.map((file) => ({
+    const batch: TransferQueueItem[] = pickedFiles.map((file) => ({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       file,
       folderId: targetFolder,
       name: file.name,
       sizeBytes: file.size,
-      status: 'uploading' as const,
+      loadedBytes: 0,
+      status: 'uploading',
       progressPct: 0,
     }));
 
@@ -504,12 +506,32 @@ export default function App() {
     await runUploadBatch(batch);
   };
 
+  const handleDropFiles = (droppedFiles: File[], targetFolderId: string | null) => {
+    if (!profile) {
+      setErrorBanner('Sign in is required to upload files.');
+      return;
+    }
+    if (droppedFiles.length === 0) return;
+    if (shouldSkipDropDestinationPrompt()) {
+      void handleUploadFiles(droppedFiles, targetFolderId);
+      return;
+    }
+    setPendingDropPrompt({ files: droppedFiles, initialFolderId: targetFolderId });
+  };
+
+  const handleCancelAllUploads = () => {
+    uploadAbortControllerRef.current?.abort();
+    setUploadQueue((prev) => prev.filter((item) => item.status === 'success'));
+  };
+
   const handleRetryUploadItem = async (id: string) => {
     const target = uploadQueue.find((u) => u.id === id);
     if (!target || !profile) return;
     setUploadQueue((prev) =>
       prev.map((u) =>
-        u.id === id ? { ...u, status: 'uploading', progressPct: 0, error: undefined } : u
+        u.id === id
+          ? { ...u, status: 'uploading', progressPct: 0, loadedBytes: 0, error: undefined }
+          : u
       )
     );
     await runUploadBatch([{ id: target.id, file: target.file, folderId: target.folderId }]);
@@ -1000,6 +1022,7 @@ export default function App() {
             onChangeViewMode={handleToggleViewMode}
             loading={workspaceLoading}
             onUploadFiles={handleUploadFiles}
+            onDropFiles={handleDropFiles}
             onOpenNewFolder={() => setNewFolderOpen(true)}
             onToggleFolderFavorite={handleToggleFolderFavorite}
             onToggleFileFavorite={handleToggleFileFavorite}
@@ -1377,101 +1400,36 @@ export default function App() {
         </div>
       </div>
 
-      {/* Per-File Upload Progress Drawer */}
-      {uploadQueue.length > 0 && (() => {
-        const activeCount = uploadQueue.filter((u) => u.status === 'uploading').length;
-        const successCount = uploadQueue.filter((u) => u.status === 'success').length;
-        const errorCount = uploadQueue.filter((u) => u.status === 'error').length;
-        return (
-          <div className="fixed bottom-5 left-4 right-4 md:left-auto md:right-5 z-50 md:w-88 bg-[#1E1E1E] border border-[#383838] rounded-[6px] shadow-2xl overflow-hidden">
-            <div className="px-3.5 py-2.5 bg-[#242424] border-b border-[#323232] flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[13px] font-semibold text-white truncate">
-                  {activeCount > 0
-                    ? `Uploading ${activeCount} ${activeCount === 1 ? 'file' : 'files'}...`
-                    : errorCount > 0
-                      ? `${successCount} uploaded · ${errorCount} failed`
-                      : `${successCount} ${successCount === 1 ? 'file' : 'files'} uploaded`}
-                </p>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setUploadPanelMinimized((m) => !m)}
-                  aria-label={uploadPanelMinimized ? 'Expand upload list' : 'Minimize upload list'}
-                  className="p-1 rounded text-[#A3A3A3] hover:text-white hover:bg-[#323232]"
-                >
-                  {uploadPanelMinimized ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                </button>
-                {activeCount === 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setUploadQueue([])}
-                    aria-label="Close upload progress"
-                    className="p-1 rounded text-[#A3A3A3] hover:text-white hover:bg-[#323232]"
-                  >
-                    <X size={15} />
-                  </button>
-                )}
-              </div>
-            </div>
+      {/* Transfers Drawer & Expanded Transfers Modal */}
+      <TransfersPanel
+        queue={uploadQueue}
+        minimized={uploadPanelMinimized}
+        expandedModal={transfersExpandedModal}
+        onToggleMinimized={() => setUploadPanelMinimized((m) => !m)}
+        onSetExpandedModal={setTransfersExpandedModal}
+        onRetryItem={(id) => void handleRetryUploadItem(id)}
+        onCancelAll={handleCancelAllUploads}
+        onCloseDrawer={() => {
+          setTransfersExpandedModal(false);
+          setUploadQueue([]);
+        }}
+      />
 
-            {!uploadPanelMinimized && (
-              <div className="max-h-60 overflow-y-auto divide-y divide-[#282828]">
-                {uploadQueue.map((item) => (
-                  <div key={item.id} className="px-3.5 py-2.5 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12.5px] font-medium text-[#F2F2F2] truncate">
-                        {item.name}
-                      </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-[11px] text-[#9A9A9A] tabular-nums">
-                          {item.status === 'uploading'
-                            ? `${item.progressPct}%`
-                            : item.status === 'success'
-                              ? formatBytes(item.sizeBytes)
-                              : 'Failed'}
-                        </span>
-                        {item.status === 'uploading' ? (
-                          <Loader2 size={13} className="text-white animate-spin" />
-                        ) : item.status === 'success' ? (
-                          <CheckCircle2 size={14} className="text-[#22C55E]" />
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => void handleRetryUploadItem(item.id)}
-                            title="Retry upload"
-                            aria-label={`Retry uploading ${item.name}`}
-                            className="p-0.5 rounded text-[#F87171] hover:text-white hover:bg-[#323232]"
-                          >
-                            <RefreshCw size={13} />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {item.status === 'uploading' && (
-                      <div className="w-full h-1 bg-[#323232] rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-white transition-all duration-150"
-                          style={{ width: `${Math.max(5, item.progressPct)}%` }}
-                        />
-                      </div>
-                    )}
-
-                    {item.status === 'error' && item.error && (
-                      <p className="text-[11px] text-[#FCA5A5] flex items-center gap-1 break-words">
-                        <AlertCircle size={12} className="shrink-0" />
-                        <span>{item.error}</span>
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        );
-      })()}
+      <UploadDestinationModal
+        open={Boolean(pendingDropPrompt)}
+        files={pendingDropPrompt?.files || []}
+        folders={folders}
+        initialFolderId={pendingDropPrompt?.initialFolderId ?? null}
+        onClose={() => setPendingDropPrompt(null)}
+        onCreateFolder={async (name, parentId) => {
+          const created = await cloudClient.createFolder(profile.id, name, parentId);
+          await loadWorkspace(profile.id);
+          return created;
+        }}
+        onConfirmUpload={(picked, targetFolderId) => {
+          void handleUploadFiles(picked, targetFolderId);
+        }}
+      />
 
       {/* Modals */}
       <NewFolderModal

@@ -193,7 +193,9 @@ export function PublicShareView({
                   />
                 )}
                 {payload.category === 'video' && (
-                  <VideoPlayer url={singleViewUrl} fileName={payload.name} />
+                  <div className="w-full h-[460px]">
+                    <VideoPlayer url={singleViewUrl} fileName={payload.name} />
+                  </div>
                 )}
                 {payload.category === 'audio' && (
                   <div className="w-full p-5 flex justify-center">
@@ -206,7 +208,12 @@ export function PublicShareView({
                   </div>
                 )}
                 {payload.category === 'pdf' && (
-                  <PdfViewer url={singleViewUrl} fileName={payload.name} compact />
+                  <PdfViewer
+                    url={singleViewUrl}
+                    fileName={payload.name}
+                    sizeBytes={payload.sizeBytes}
+                    compact
+                  />
                 )}
                 {payload.category === 'document' &&
                   isOfficeDocumentFile(payload.name, payload.mimeType) && (
@@ -337,10 +344,12 @@ export function PublicShareView({
                 />
               )}
               {previewItem.category === 'video' && (
-                <VideoPlayer
-                  url={previewItem.viewUrl || previewItem.downloadUrl || ''}
-                  fileName={previewItem.name}
-                />
+                <div className="w-full h-[460px]">
+                  <VideoPlayer
+                    url={previewItem.viewUrl || previewItem.downloadUrl || ''}
+                    fileName={previewItem.name}
+                  />
+                </div>
               )}
               {previewItem.category === 'audio' && (
                 <AudioPlayer
@@ -354,6 +363,7 @@ export function PublicShareView({
                 <PdfViewer
                   url={previewItem.viewUrl || previewItem.downloadUrl || ''}
                   fileName={previewItem.name}
+                  sizeBytes={previewItem.size_bytes}
                   compact
                 />
               )}

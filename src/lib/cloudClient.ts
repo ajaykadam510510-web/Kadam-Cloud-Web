@@ -2106,8 +2106,13 @@ export class CloudClient {
     bucket: string,
     storagePath: string,
     file: File,
-    onByteProgress?: (loaded: number, total: number) => void
+    onByteProgress?: (loaded: number, total: number) => void,
+    signal?: AbortSignal
   ): Promise<void> {
+    if (signal?.aborted) {
+      throw new Error('Upload was cancelled.');
+    }
+
     if (typeof XMLHttpRequest === 'undefined' || !supabaseUrl || !anonKey || !accessToken) {
       const sb = this.getSupabase();
       const { error: uploadErr } = await sb.storage
@@ -2128,6 +2133,22 @@ export class CloudClient {
 
     await new Promise<void>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
+      const handleAbortSignal = () => {
+        try {
+          xhr.abort();
+        } catch {
+          // ignore
+        }
+      };
+      if (signal) {
+        signal.addEventListener('abort', handleAbortSignal, { once: true });
+      }
+      const cleanupSignal = () => {
+        if (signal) {
+          signal.removeEventListener('abort', handleAbortSignal);
+        }
+      };
+
       xhr.open('POST', endpoint, true);
       xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
       xhr.setRequestHeader('apikey', anonKey);
@@ -2141,6 +2162,7 @@ export class CloudClient {
       };
 
       xhr.onload = () => {
+        cleanupSignal();
         if (xhr.status >= 200 && xhr.status < 300) {
           onByteProgress?.(file.size, Math.max(1, file.size));
           resolve();
@@ -2159,9 +2181,11 @@ export class CloudClient {
       };
 
       xhr.onerror = () => {
+        cleanupSignal();
         reject(new Error('Network error while uploading file to storage.'));
       };
       xhr.onabort = () => {
+        cleanupSignal();
         reject(new Error('Upload was cancelled.'));
       };
       xhr.send(file);
@@ -2173,6 +2197,7 @@ export class CloudClient {
     fileList: File[],
     folderId: string | null,
     callbacks?: {
+      signal?: AbortSignal;
       onOverallProgress?: (completed: number, total: number) => void;
       onFileState?: (
         index: number,
@@ -2209,6 +2234,7 @@ export class CloudClient {
 
     const runWorker = async () => {
       while (true) {
+        if (callbacks?.signal?.aborted) break;
         const idx = nextIndex;
         nextIndex += 1;
         if (idx >= fileList.length) break;
@@ -2223,6 +2249,9 @@ export class CloudClient {
         });
 
         try {
+          if (callbacks?.signal?.aborted) {
+            throw new Error('Upload was cancelled.');
+          }
           if (!file.name) {
             throw new Error('Invalid file name.');
           }
@@ -2250,7 +2279,8 @@ export class CloudClient {
                 loadedBytes: loaded,
                 totalBytes: file.size,
               });
-            }
+            },
+            callbacks?.signal
           );
 
           const category = detectFileCategory(file.type || '', file.name);
