@@ -631,6 +631,7 @@ declare
   v_dup record;
   v_dup_count integer := 0;
   v_inconsistent_count integer := 0;
+  v_token_mismatch_count integer := 0;
   v_dup_summary text := '';
 begin
   select exists (
@@ -719,7 +720,8 @@ begin
     execute $q$
       select count(*) from public.shared_links
       where token is not null and share_token is not null and trim(token) <> trim(share_token)
-    $q$ into v_inconsistent_count;
+    $q$ into v_token_mismatch_count;
+    v_inconsistent_count := v_inconsistent_count + v_token_mismatch_count;
   end if;
   if v_has_token_col then
     execute $q$
@@ -727,7 +729,8 @@ begin
       where nullif(trim(token_hash), '') is not null
         and nullif(trim(token), '') is not null
         and token_hash <> encode(sha256(convert_to(trim(token), 'UTF8')), 'hex')
-    $q$ into v_inconsistent_count;
+    $q$ into v_token_mismatch_count;
+    v_inconsistent_count := v_inconsistent_count + v_token_mismatch_count;
   end if;
   if v_has_share_token_col then
     execute $q$
@@ -735,7 +738,8 @@ begin
       where nullif(trim(token_hash), '') is not null
         and nullif(trim(share_token), '') is not null
         and token_hash <> encode(sha256(convert_to(trim(share_token), 'UTF8')), 'hex')
-    $q$ into v_inconsistent_count;
+    $q$ into v_token_mismatch_count;
+    v_inconsistent_count := v_inconsistent_count + v_token_mismatch_count;
   end if;
   if v_inconsistent_count > 0 then
     raise exception 'Migration 02 aborted: found % shared_links row(s) with inconsistent legacy token values and token_hash. No plaintext tokens were scrubbed.',
