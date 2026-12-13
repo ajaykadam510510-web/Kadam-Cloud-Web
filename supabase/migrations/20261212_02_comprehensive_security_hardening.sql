@@ -213,6 +213,16 @@ create table if not exists public.playlist_items (
   constraint playlist_items_playlist_file_key unique (playlist_id, file_id)
 );
 
+alter table public.playlists
+  add column if not exists description text not null default '',
+  add column if not exists updated_at timestamptz not null default now();
+alter table public.playlist_items
+  add column if not exists position integer not null default 0;
+
+alter table public.playlists enable row level security;
+alter table public.playlist_items enable row level security;
+revoke all on table public.playlists, public.playlist_items from public, anon;
+
 create index if not exists idx_playlist_items_user_position
   on public.playlist_items(user_id, playlist_id, position, created_at);
 create index if not exists idx_album_items_user_position
