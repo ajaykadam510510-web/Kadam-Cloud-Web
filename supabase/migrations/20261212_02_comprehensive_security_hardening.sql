@@ -878,7 +878,986 @@ create policy "Shared links: insert own"
   on public.shared_links for insert to authenticated
   with check (
     auth.uid() = user_id
-    and token_hash ~ '^[0-9a-f]{64}
+    and token_hash ~ '^[0-9a-f]{64} and folder_id is null and exists (select 1 from public.files f where f.id = shared_links.file_id and f.user_id = auth.uid()))
+      or
+      (folder_id is not null and file_id is null and exists (select 1 from public.folders d where d.id = shared_links.folder_id and d.user_id = auth.uid()))
+    )
+  );
+
+create policy "Shared links: update own"
+  on public.shared_links for update to authenticated
+  using (auth.uid() = user_id)
+  with check (
+    auth.uid() = user_id
+    and (
+      (file_id is not null and folder_id is null and exists (select 1 from public.files f where f.id = shared_links.file_id and f.user_id = auth.uid()))
+      or
+      (folder_id is not null and file_id is null and exists (select 1 from public.folders d where d.id = shared_links.folder_id and d.user_id = auth.uid()))
+    )
+  );
+
+create policy "Shared links: delete own"
+  on public.shared_links for delete to authenticated using (auth.uid() = user_id);
+
+-- -----------------------------------------------------------------------------
+-- 7. User Contacts, User Notes, User Devices + Any Existing Legacy Tables
+-- -----------------------------------------------------------------------------
+alter table public.user_contacts enable row level security;
+revoke all on table public.user_contacts from public, anon;
+grant select, insert, update, delete on table public.user_contacts to authenticated;
+drop trigger if exists trg_user_contacts_immutable_user on public.user_contacts;
+create trigger trg_user_contacts_immutable_user
+  before update on public.user_contacts for each row execute procedure public.enforce_immutable_user_id();
+
+create policy "User contacts: select own" on public.user_contacts for select to authenticated using (auth.uid() = user_id);
+create policy "User contacts: insert own" on public.user_contacts for insert to authenticated with check (auth.uid() = user_id);
+create policy "User contacts: update own" on public.user_contacts for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "User contacts: delete own" on public.user_contacts for delete to authenticated using (auth.uid() = user_id);
+
+alter table public.user_notes enable row level security;
+revoke all on table public.user_notes from public, anon;
+grant select, insert, update, delete on table public.user_notes to authenticated;
+drop trigger if exists trg_user_notes_immutable_user on public.user_notes;
+create trigger trg_user_notes_immutable_user
+  before update on public.user_notes for each row execute procedure public.enforce_immutable_user_id();
+
+create policy "User notes: select own" on public.user_notes for select to authenticated using (auth.uid() = user_id);
+create policy "User notes: insert own" on public.user_notes for insert to authenticated with check (auth.uid() = user_id);
+create policy "User notes: update own" on public.user_notes for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "User notes: delete own" on public.user_notes for delete to authenticated using (auth.uid() = user_id);
+
+alter table public.user_devices enable row level security;
+revoke all on table public.user_devices from public, anon;
+grant select, insert, update, delete on table public.user_devices to authenticated;
+drop trigger if exists trg_user_devices_immutable_user on public.user_devices;
+create trigger trg_user_devices_immutable_user
+  before update on public.user_devices for each row execute procedure public.enforce_immutable_user_id();
+
+create policy "User devices: select own" on public.user_devices for select to authenticated using (auth.uid() = user_id);
+create policy "User devices: insert own" on public.user_devices for insert to authenticated with check (
+  auth.uid() = user_id
+  and (folder_id is null or exists (select 1 from public.folders d where d.id = user_devices.folder_id and d.user_id = auth.uid()))
+);
+create policy "User devices: update own" on public.user_devices for update to authenticated
+  using (auth.uid() = user_id)
+  with check (
+    auth.uid() = user_id
+    and (folder_id is null or exists (select 1 from public.folders d where d.id = user_devices.folder_id and d.user_id = auth.uid()))
+  );
+create policy "User devices: delete own" on public.user_devices for delete to authenticated using (auth.uid() = user_id);
+
+-- Protect legacy public.contacts, public.notes, and public.sync_configs if present in live DB
+do $$
+declare
+  v_legacy text;
+begin
+  foreach v_legacy in array array['contacts', 'notes', 'sync_configs'] loop
+    if to_regclass(format('public.%I', v_legacy)) is not null then
+      if exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = v_legacy and column_name = 'user_id'
+      ) then
+        execute format('grant select, insert, update, delete on table public.%I to authenticated', v_legacy);
+        execute format('drop trigger if exists trg_%I_immutable_user on public.%I', v_legacy, v_legacy);
+        execute format('create trigger trg_%I_immutable_user before update on public.%I for each row execute procedure public.enforce_immutable_user_id()', v_legacy, v_legacy);
+        execute format('create policy %L on public.%I for select to authenticated using (auth.uid() = user_id)', v_legacy || ': select own', v_legacy);
+        execute format('create policy %L on public.%I for insert to authenticated with check (auth.uid() = user_id)', v_legacy || ': insert own', v_legacy);
+        execute format('create policy %L on public.%I for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)', v_legacy || ': update own', v_legacy);
+        execute format('create policy %L on public.%I for delete to authenticated using (auth.uid() = user_id)', v_legacy || ': delete own', v_legacy);
+      else
+        raise notice 'Legacy table public.% exists without user_id column; keeping default-deny RLS.', v_legacy;
+      end if;
+    end if;
+  end loop;
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- 8. Persistent Pairing Challenges & Atomic Rate Limiting
+-- -----------------------------------------------------------------------------
+create table if not exists public.device_pairing_challenges (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  code text not null unique,
+  token_hash text not null,
+  expires_at timestamptz not null,
+  consumed_at timestamptz,
+  paired_device jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists idx_device_pairing_user_created on public.device_pairing_challenges(user_id, created_at desc);
+create index if not exists idx_device_pairing_expires on public.device_pairing_challenges(expires_at);
+alter table public.device_pairing_challenges enable row level security;
+revoke all on table public.device_pairing_challenges from public, anon, authenticated;
+grant all on table public.device_pairing_challenges to service_role;
+
+create policy "Device pairing: select own"
+  on public.device_pairing_challenges for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+create or replace function public.confirm_device_pairing(
+  p_user_id uuid,
+  p_code text,
+  p_token_hash text,
+  p_paired_device jsonb
+)
+returns table (
+  outcome text,
+  challenge_id uuid,
+  expires_at timestamptz,
+  paired_device jsonb
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_row public.device_pairing_challenges%rowtype;
+begin
+  select * into v_row
+  from public.device_pairing_challenges
+  where code = upper(trim(p_code))
+  for update;
+
+  if not found then
+    return query select 'not_found'::text, null::uuid, null::timestamptz, null::jsonb;
+    return;
+  end if;
+
+  if v_row.user_id <> p_user_id then
+    return query select 'forbidden_owner'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  if v_row.consumed_at is not null then
+    return query select 'already_consumed'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  if v_row.expires_at <= now() then
+    return query select 'expired'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  if v_row.token_hash <> p_token_hash then
+    return query select 'invalid_token'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  update public.device_pairing_challenges
+  set consumed_at = now(),
+      paired_device = p_paired_device
+  where id = v_row.id
+    and consumed_at is null;
+
+  if not found then
+    return query select 'already_consumed'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  return query select 'confirmed'::text, v_row.id, v_row.expires_at, p_paired_device;
+end;
+$$;
+revoke all on function public.confirm_device_pairing(uuid, text, text, jsonb) from public, anon, authenticated;
+grant execute on function public.confirm_device_pairing(uuid, text, text, jsonb) to service_role;
+
+create table if not exists public.security_rate_limits (
+  bucket_key text primary key,
+  count integer not null default 0,
+  reset_at timestamptz not null,
+  updated_at timestamptz not null default now()
+);
+create index if not exists idx_security_rate_limits_reset on public.security_rate_limits(reset_at);
+alter table public.security_rate_limits enable row level security;
+revoke all on table public.security_rate_limits from public, anon, authenticated;
+grant all on table public.security_rate_limits to service_role;
+
+create or replace function public.consume_rate_limit(
+  p_bucket_key text,
+  p_window_ms integer,
+  p_max_requests integer
+)
+returns table (
+  allowed boolean,
+  current_count integer,
+  remaining integer,
+  reset_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_now timestamptz := now();
+  v_new_reset timestamptz := v_now + make_interval(secs => greatest(1, p_window_ms) / 1000.0);
+  v_count integer;
+  v_reset timestamptz;
+begin
+  if random() < 0.02 then
+    delete from public.security_rate_limits where security_rate_limits.reset_at < v_now;
+  end if;
+
+  insert into public.security_rate_limits (bucket_key, count, reset_at, updated_at)
+  values (p_bucket_key, 1, v_new_reset, v_now)
+  on conflict (bucket_key) do update
+  set
+    count = case
+      when public.security_rate_limits.reset_at <= v_now then 1
+      else public.security_rate_limits.count + 1
+    end,
+    reset_at = case
+      when public.security_rate_limits.reset_at <= v_now then v_new_reset
+      else public.security_rate_limits.reset_at
+    end,
+    updated_at = v_now
+  returning public.security_rate_limits.count, public.security_rate_limits.reset_at
+  into v_count, v_reset;
+
+  return query select
+    (v_count <= p_max_requests),
+    v_count,
+    greatest(0, p_max_requests - v_count),
+    v_reset;
+end;
+$$;
+revoke all on function public.consume_rate_limit(text, integer, integer) from public, anon, authenticated;
+grant execute on function public.consume_rate_limit(text, integer, integer) to service_role;
+
+-- -----------------------------------------------------------------------------
+-- 9. Storage Security (kadam-cloud-files) & Unsafe Path Conflict Audit
+-- -----------------------------------------------------------------------------
+insert into storage.buckets (id, name, public)
+values ('kadam-cloud-files', 'kadam-cloud-files', false)
+on conflict (id) do update set public = false;
+
+do $$
+declare
+  v_owner_type text;
+  v_owner_id_type text;
+  v_owner_expr text;
+  v_uid_expr text;
+  v_owner_using text := '';
+  v_owner_check text := '';
+  v_pol record;
+  v_storage_owner_mismatch text := 'false';
+  v_conflict_count integer := 0;
+begin
+  select data_type into v_owner_type
+  from information_schema.columns
+  where table_schema = 'storage' and table_name = 'objects' and column_name = 'owner';
+
+  select data_type into v_owner_id_type
+  from information_schema.columns
+  where table_schema = 'storage' and table_name = 'objects' and column_name = 'owner_id';
+
+  if v_owner_type = 'uuid' then
+    v_owner_expr := 'owner';
+    v_uid_expr := 'auth.uid()';
+  else
+    v_owner_expr := 'owner::text';
+    v_uid_expr := 'auth.uid()::text';
+  end if;
+
+  -- Handle modern Supabase Storage where owner may be NULL while owner_id (text) is populated,
+  -- legacy Storage where owner (uuid) is populated without owner_id, and dual-populated schemas.
+  if v_owner_type is not null and v_owner_id_type is not null then
+    v_owner_using := format(
+      ' and (owner is null or %s = %s) and (owner_id is null or owner_id::text = auth.uid()::text)',
+      v_owner_expr,
+      v_uid_expr
+    );
+    v_owner_check := format(
+      ' and (owner is null or %s = %s) and (owner_id is null or owner_id::text = auth.uid()::text) and (%s = %s or owner_id::text = auth.uid()::text)',
+      v_owner_expr,
+      v_uid_expr,
+      v_owner_expr,
+      v_uid_expr
+    );
+    v_storage_owner_mismatch := '(owner is not null and (storage.foldername(name))[1] <> owner::text) or (owner_id is not null and (storage.foldername(name))[1] <> owner_id::text)';
+  elsif v_owner_type is not null then
+    v_owner_using := format(' and (owner is null or %s = %s)', v_owner_expr, v_uid_expr);
+    v_owner_check := format(' and %s = %s', v_owner_expr, v_uid_expr);
+    v_storage_owner_mismatch := '(owner is not null and (storage.foldername(name))[1] <> owner::text)';
+  elsif v_owner_id_type is not null then
+    v_owner_using := ' and (owner_id is null or owner_id::text = auth.uid()::text)';
+    v_owner_check := ' and owner_id::text = auth.uid()::text';
+    v_storage_owner_mismatch := '(owner_id is not null and (storage.foldername(name))[1] <> owner_id::text)';
+  end if;
+
+  -- Non-destructive pre-flight report for invalid or unsafe storage paths (never deletes/overwrites rows)
+  delete from public.security_migration_conflicts
+  where migration_name = '20261212_02_comprehensive_security_hardening';
+
+  insert into public.security_migration_conflicts (conflict_type, table_name, record_id, user_id, detail, resolution_hint)
+  select
+    'unsafe_file_storage_path',
+    'public.files',
+    f.id::text,
+    f.user_id,
+    'storage_path fails ownership prefix or traversal validation (value redacted)',
+    'Inspect file row and normalize or quarantine before client UPDATE/trash operations.'
+  from public.files f
+  where f.storage_path is null
+     or trim(f.storage_path) = ''
+     or position('..' in f.storage_path) > 0
+     or f.storage_path ~* '%2e%2e'
+     or left(f.storage_path, 1) = '/'
+     or position(chr(92) in f.storage_path) > 0
+     or split_part(regexp_replace(f.storage_path, '^kadam-cloud-files/', ''), '/', 1) <> f.user_id::text
+     or nullif(split_part(regexp_replace(f.storage_path, '^kadam-cloud-files/', ''), '/', 2), '') is null;
+
+  insert into public.security_migration_conflicts (conflict_type, table_name, record_id, user_id, detail, resolution_hint)
+  select
+    'unsafe_profile_avatar_path',
+    'public.profiles',
+    p.id::text,
+    p.id,
+    'avatar_path fails <uid>/avatars/* or traversal validation',
+    'Re-upload or clear avatar_path via admin review for affected profile.'
+  from public.profiles p
+  where p.avatar_path is not null
+    and (
+      position('..' in p.avatar_path) > 0
+      or p.avatar_path ~* '%2e%2e'
+      or left(p.avatar_path, 1) = '/'
+      or position(chr(92) in p.avatar_path) > 0
+      or p.avatar_path not like (p.id::text || '/avatars/%')
+    );
+
+  execute format($c$
+    insert into public.security_migration_conflicts (conflict_type, table_name, record_id, user_id, detail, resolution_hint)
+    select
+      'unsafe_storage_object_path',
+      'storage.objects',
+      o.id::text,
+      null,
+      'storage.objects name or owner/owner_id fails kadam-cloud-files prefix or traversal rules',
+      'Inspect object via service_role and move/remove orphaned or mismatched object manually.'
+    from storage.objects o
+    where o.bucket_id = 'kadam-cloud-files'
+      and (
+        position('..' in o.name) > 0
+        or o.name ~* '%%2e%%2e'
+        or left(o.name, 1) = '/'
+        or position(chr(92) in o.name) > 0
+        or nullif(split_part(o.name, '/', 2), '') is null
+        or (%s)
+      )
+  $c$, v_storage_owner_mismatch);
+
+  select count(*) into v_conflict_count
+  from public.security_migration_conflicts
+  where migration_name = '20261212_02_comprehensive_security_hardening';
+
+  if v_conflict_count > 0 then
+    raise notice 'Migration 02 recorded % unsafe storage path conflict(s) in public.security_migration_conflicts without deleting or overwriting any rows.',
+      v_conflict_count;
+  end if;
+
+  for v_pol in
+    select policyname, cmd
+    from pg_policies
+    where schemaname = 'storage'
+      and tablename = 'objects'
+      and (
+        policyname ilike '%kadam-cloud-files%'
+        or coalesce(qual, '') ilike '%kadam-cloud-files%'
+        or coalesce(with_check, '') ilike '%kadam-cloud-files%'
+      )
+  loop
+    raise notice 'Dropping existing storage.objects policy % (cmd=%)', v_pol.policyname, v_pol.cmd;
+    execute format('drop policy if exists %I on storage.objects', v_pol.policyname);
+  end loop;
+
+  execute format($p$
+    create policy "Storage: read own kadam-cloud-files"
+      on storage.objects for select
+      to authenticated
+      using (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+      )
+  $p$, v_owner_using);
+
+  execute format($p$
+    create policy "Storage: upload own kadam-cloud-files"
+      on storage.objects for insert
+      to authenticated
+      with check (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+        and nullif(split_part(name, '/', 2), '') is not null
+      )
+  $p$, v_owner_using);
+
+  execute format($p$
+    create policy "Storage: update own kadam-cloud-files"
+      on storage.objects for update
+      to authenticated
+      using (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+      )
+      with check (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+        and nullif(split_part(name, '/', 2), '') is not null
+      )
+  $p$, v_owner_using, v_owner_check);
+
+  execute format($p$
+    create policy "Storage: delete own kadam-cloud-files"
+      on storage.objects for delete
+      to authenticated
+      using (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+      )
+  $p$, v_owner_using);
+end $$;
+
+commit;
+
+-- =============================================================================
+-- ROLLBACK & RECOVERY STRATEGY:
+--   1. Full recovery (recommended — restores prior policies, grants, triggers,
+--      cleared legacy token values and table structures atomically):
+--      pg_restore --clean --if-exists -d "$SUPABASE_DB_URL" kadam_cloud_pre_hardening02_backup.dump
+--   2. Emergency trigger/function rollback (if rolling back only DB-side
+--      protections without full pg_restore):
+--      drop trigger if exists trg_protect_profile_privileged_fields on public.profiles;
+--      drop trigger if exists trg_protect_shared_link_columns on public.shared_links;
+--      drop function if exists public.confirm_device_pairing(uuid, text, text, jsonb);
+--      drop function if exists public.consume_rate_limit(text, integer, integer);
+--      drop function if exists public.increment_share_view_count(uuid);
+--   3. Note on legacy share tokens:
+--      Because Section 6 clears plaintext token columns only after hashing
+--      into token_hash, legacy plaintext tokens can be recovered only from the
+--      Step 1 pg_dump backup (shared_links still resolves hashed tokens cleanly).
+-- =============================================================================
+
+    and coalesce(view_count, 0) = 0
+    and (
+      (file_id is not null and folder_id is null and exists (select 1 from public.files f where f.id = shared_links.file_id and f.user_id = auth.uid()))
+      or
+      (folder_id is not null and file_id is null and exists (select 1 from public.folders d where d.id = shared_links.folder_id and d.user_id = auth.uid()))
+    )
+  );
+
+create policy "Shared links: update own"
+  on public.shared_links for update to authenticated
+  using (auth.uid() = user_id)
+  with check (
+    auth.uid() = user_id
+    and (
+      (file_id is not null and folder_id is null and exists (select 1 from public.files f where f.id = shared_links.file_id and f.user_id = auth.uid()))
+      or
+      (folder_id is not null and file_id is null and exists (select 1 from public.folders d where d.id = shared_links.folder_id and d.user_id = auth.uid()))
+    )
+  );
+
+create policy "Shared links: delete own"
+  on public.shared_links for delete to authenticated using (auth.uid() = user_id);
+
+-- -----------------------------------------------------------------------------
+-- 7. User Contacts, User Notes, User Devices + Any Existing Legacy Tables
+-- -----------------------------------------------------------------------------
+alter table public.user_contacts enable row level security;
+revoke all on table public.user_contacts from public, anon;
+grant select, insert, update, delete on table public.user_contacts to authenticated;
+drop trigger if exists trg_user_contacts_immutable_user on public.user_contacts;
+create trigger trg_user_contacts_immutable_user
+  before update on public.user_contacts for each row execute procedure public.enforce_immutable_user_id();
+
+create policy "User contacts: select own" on public.user_contacts for select to authenticated using (auth.uid() = user_id);
+create policy "User contacts: insert own" on public.user_contacts for insert to authenticated with check (auth.uid() = user_id);
+create policy "User contacts: update own" on public.user_contacts for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "User contacts: delete own" on public.user_contacts for delete to authenticated using (auth.uid() = user_id);
+
+alter table public.user_notes enable row level security;
+revoke all on table public.user_notes from public, anon;
+grant select, insert, update, delete on table public.user_notes to authenticated;
+drop trigger if exists trg_user_notes_immutable_user on public.user_notes;
+create trigger trg_user_notes_immutable_user
+  before update on public.user_notes for each row execute procedure public.enforce_immutable_user_id();
+
+create policy "User notes: select own" on public.user_notes for select to authenticated using (auth.uid() = user_id);
+create policy "User notes: insert own" on public.user_notes for insert to authenticated with check (auth.uid() = user_id);
+create policy "User notes: update own" on public.user_notes for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "User notes: delete own" on public.user_notes for delete to authenticated using (auth.uid() = user_id);
+
+alter table public.user_devices enable row level security;
+revoke all on table public.user_devices from public, anon;
+grant select, insert, update, delete on table public.user_devices to authenticated;
+drop trigger if exists trg_user_devices_immutable_user on public.user_devices;
+create trigger trg_user_devices_immutable_user
+  before update on public.user_devices for each row execute procedure public.enforce_immutable_user_id();
+
+create policy "User devices: select own" on public.user_devices for select to authenticated using (auth.uid() = user_id);
+create policy "User devices: insert own" on public.user_devices for insert to authenticated with check (
+  auth.uid() = user_id
+  and (folder_id is null or exists (select 1 from public.folders d where d.id = user_devices.folder_id and d.user_id = auth.uid()))
+);
+create policy "User devices: update own" on public.user_devices for update to authenticated
+  using (auth.uid() = user_id)
+  with check (
+    auth.uid() = user_id
+    and (folder_id is null or exists (select 1 from public.folders d where d.id = user_devices.folder_id and d.user_id = auth.uid()))
+  );
+create policy "User devices: delete own" on public.user_devices for delete to authenticated using (auth.uid() = user_id);
+
+-- Protect legacy public.contacts, public.notes, and public.sync_configs if present in live DB
+do $$
+declare
+  v_legacy text;
+begin
+  foreach v_legacy in array array['contacts', 'notes', 'sync_configs'] loop
+    if to_regclass(format('public.%I', v_legacy)) is not null then
+      if exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = v_legacy and column_name = 'user_id'
+      ) then
+        execute format('grant select, insert, update, delete on table public.%I to authenticated', v_legacy);
+        execute format('drop trigger if exists trg_%I_immutable_user on public.%I', v_legacy, v_legacy);
+        execute format('create trigger trg_%I_immutable_user before update on public.%I for each row execute procedure public.enforce_immutable_user_id()', v_legacy, v_legacy);
+        execute format('create policy %L on public.%I for select to authenticated using (auth.uid() = user_id)', v_legacy || ': select own', v_legacy);
+        execute format('create policy %L on public.%I for insert to authenticated with check (auth.uid() = user_id)', v_legacy || ': insert own', v_legacy);
+        execute format('create policy %L on public.%I for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)', v_legacy || ': update own', v_legacy);
+        execute format('create policy %L on public.%I for delete to authenticated using (auth.uid() = user_id)', v_legacy || ': delete own', v_legacy);
+      else
+        raise notice 'Legacy table public.% exists without user_id column; keeping default-deny RLS.', v_legacy;
+      end if;
+    end if;
+  end loop;
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- 8. Persistent Pairing Challenges & Atomic Rate Limiting
+-- -----------------------------------------------------------------------------
+create table if not exists public.device_pairing_challenges (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  code text not null unique,
+  token_hash text not null,
+  expires_at timestamptz not null,
+  consumed_at timestamptz,
+  paired_device jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists idx_device_pairing_user_created on public.device_pairing_challenges(user_id, created_at desc);
+create index if not exists idx_device_pairing_expires on public.device_pairing_challenges(expires_at);
+alter table public.device_pairing_challenges enable row level security;
+revoke all on table public.device_pairing_challenges from public, anon, authenticated;
+grant all on table public.device_pairing_challenges to service_role;
+
+create policy "Device pairing: select own"
+  on public.device_pairing_challenges for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+create or replace function public.confirm_device_pairing(
+  p_user_id uuid,
+  p_code text,
+  p_token_hash text,
+  p_paired_device jsonb
+)
+returns table (
+  outcome text,
+  challenge_id uuid,
+  expires_at timestamptz,
+  paired_device jsonb
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_row public.device_pairing_challenges%rowtype;
+begin
+  select * into v_row
+  from public.device_pairing_challenges
+  where code = upper(trim(p_code))
+  for update;
+
+  if not found then
+    return query select 'not_found'::text, null::uuid, null::timestamptz, null::jsonb;
+    return;
+  end if;
+
+  if v_row.user_id <> p_user_id then
+    return query select 'forbidden_owner'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  if v_row.consumed_at is not null then
+    return query select 'already_consumed'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  if v_row.expires_at <= now() then
+    return query select 'expired'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  if v_row.token_hash <> p_token_hash then
+    return query select 'invalid_token'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  update public.device_pairing_challenges
+  set consumed_at = now(),
+      paired_device = p_paired_device
+  where id = v_row.id
+    and consumed_at is null;
+
+  if not found then
+    return query select 'already_consumed'::text, v_row.id, v_row.expires_at, null::jsonb;
+    return;
+  end if;
+
+  return query select 'confirmed'::text, v_row.id, v_row.expires_at, p_paired_device;
+end;
+$$;
+revoke all on function public.confirm_device_pairing(uuid, text, text, jsonb) from public, anon, authenticated;
+grant execute on function public.confirm_device_pairing(uuid, text, text, jsonb) to service_role;
+
+create table if not exists public.security_rate_limits (
+  bucket_key text primary key,
+  count integer not null default 0,
+  reset_at timestamptz not null,
+  updated_at timestamptz not null default now()
+);
+create index if not exists idx_security_rate_limits_reset on public.security_rate_limits(reset_at);
+alter table public.security_rate_limits enable row level security;
+revoke all on table public.security_rate_limits from public, anon, authenticated;
+grant all on table public.security_rate_limits to service_role;
+
+create or replace function public.consume_rate_limit(
+  p_bucket_key text,
+  p_window_ms integer,
+  p_max_requests integer
+)
+returns table (
+  allowed boolean,
+  current_count integer,
+  remaining integer,
+  reset_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_now timestamptz := now();
+  v_new_reset timestamptz := v_now + make_interval(secs => greatest(1, p_window_ms) / 1000.0);
+  v_count integer;
+  v_reset timestamptz;
+begin
+  if random() < 0.02 then
+    delete from public.security_rate_limits where security_rate_limits.reset_at < v_now;
+  end if;
+
+  insert into public.security_rate_limits (bucket_key, count, reset_at, updated_at)
+  values (p_bucket_key, 1, v_new_reset, v_now)
+  on conflict (bucket_key) do update
+  set
+    count = case
+      when public.security_rate_limits.reset_at <= v_now then 1
+      else public.security_rate_limits.count + 1
+    end,
+    reset_at = case
+      when public.security_rate_limits.reset_at <= v_now then v_new_reset
+      else public.security_rate_limits.reset_at
+    end,
+    updated_at = v_now
+  returning public.security_rate_limits.count, public.security_rate_limits.reset_at
+  into v_count, v_reset;
+
+  return query select
+    (v_count <= p_max_requests),
+    v_count,
+    greatest(0, p_max_requests - v_count),
+    v_reset;
+end;
+$$;
+revoke all on function public.consume_rate_limit(text, integer, integer) from public, anon, authenticated;
+grant execute on function public.consume_rate_limit(text, integer, integer) to service_role;
+
+-- -----------------------------------------------------------------------------
+-- 9. Storage Security (kadam-cloud-files) & Unsafe Path Conflict Audit
+-- -----------------------------------------------------------------------------
+insert into storage.buckets (id, name, public)
+values ('kadam-cloud-files', 'kadam-cloud-files', false)
+on conflict (id) do update set public = false;
+
+do $$
+declare
+  v_owner_type text;
+  v_owner_id_type text;
+  v_owner_expr text;
+  v_uid_expr text;
+  v_owner_using text := '';
+  v_owner_check text := '';
+  v_pol record;
+  v_storage_owner_mismatch text := 'false';
+  v_conflict_count integer := 0;
+begin
+  select data_type into v_owner_type
+  from information_schema.columns
+  where table_schema = 'storage' and table_name = 'objects' and column_name = 'owner';
+
+  select data_type into v_owner_id_type
+  from information_schema.columns
+  where table_schema = 'storage' and table_name = 'objects' and column_name = 'owner_id';
+
+  if v_owner_type = 'uuid' then
+    v_owner_expr := 'owner';
+    v_uid_expr := 'auth.uid()';
+  else
+    v_owner_expr := 'owner::text';
+    v_uid_expr := 'auth.uid()::text';
+  end if;
+
+  -- Handle modern Supabase Storage where owner may be NULL while owner_id (text) is populated,
+  -- legacy Storage where owner (uuid) is populated without owner_id, and dual-populated schemas.
+  if v_owner_type is not null and v_owner_id_type is not null then
+    v_owner_using := format(
+      ' and (owner is null or %s = %s) and (owner_id is null or owner_id::text = auth.uid()::text)',
+      v_owner_expr,
+      v_uid_expr
+    );
+    v_owner_check := format(
+      ' and (owner is null or %s = %s) and (owner_id is null or owner_id::text = auth.uid()::text) and (%s = %s or owner_id::text = auth.uid()::text)',
+      v_owner_expr,
+      v_uid_expr,
+      v_owner_expr,
+      v_uid_expr
+    );
+    v_storage_owner_mismatch := '(owner is not null and (storage.foldername(name))[1] <> owner::text) or (owner_id is not null and (storage.foldername(name))[1] <> owner_id::text)';
+  elsif v_owner_type is not null then
+    v_owner_using := format(' and (owner is null or %s = %s)', v_owner_expr, v_uid_expr);
+    v_owner_check := format(' and %s = %s', v_owner_expr, v_uid_expr);
+    v_storage_owner_mismatch := '(owner is not null and (storage.foldername(name))[1] <> owner::text)';
+  elsif v_owner_id_type is not null then
+    v_owner_using := ' and (owner_id is null or owner_id::text = auth.uid()::text)';
+    v_owner_check := ' and owner_id::text = auth.uid()::text';
+    v_storage_owner_mismatch := '(owner_id is not null and (storage.foldername(name))[1] <> owner_id::text)';
+  end if;
+
+  -- Non-destructive pre-flight report for invalid or unsafe storage paths (never deletes/overwrites rows)
+  delete from public.security_migration_conflicts
+  where migration_name = '20261212_02_comprehensive_security_hardening';
+
+  insert into public.security_migration_conflicts (conflict_type, table_name, record_id, user_id, detail, resolution_hint)
+  select
+    'unsafe_file_storage_path',
+    'public.files',
+    f.id::text,
+    f.user_id,
+    'storage_path fails ownership prefix or traversal validation (value redacted)',
+    'Inspect file row and normalize or quarantine before client UPDATE/trash operations.'
+  from public.files f
+  where f.storage_path is null
+     or trim(f.storage_path) = ''
+     or position('..' in f.storage_path) > 0
+     or f.storage_path ~* '%2e%2e'
+     or left(f.storage_path, 1) = '/'
+     or position(chr(92) in f.storage_path) > 0
+     or split_part(regexp_replace(f.storage_path, '^kadam-cloud-files/', ''), '/', 1) <> f.user_id::text
+     or nullif(split_part(regexp_replace(f.storage_path, '^kadam-cloud-files/', ''), '/', 2), '') is null;
+
+  insert into public.security_migration_conflicts (conflict_type, table_name, record_id, user_id, detail, resolution_hint)
+  select
+    'unsafe_profile_avatar_path',
+    'public.profiles',
+    p.id::text,
+    p.id,
+    'avatar_path fails <uid>/avatars/* or traversal validation',
+    'Re-upload or clear avatar_path via admin review for affected profile.'
+  from public.profiles p
+  where p.avatar_path is not null
+    and (
+      position('..' in p.avatar_path) > 0
+      or p.avatar_path ~* '%2e%2e'
+      or left(p.avatar_path, 1) = '/'
+      or position(chr(92) in p.avatar_path) > 0
+      or p.avatar_path not like (p.id::text || '/avatars/%')
+    );
+
+  execute format($c$
+    insert into public.security_migration_conflicts (conflict_type, table_name, record_id, user_id, detail, resolution_hint)
+    select
+      'unsafe_storage_object_path',
+      'storage.objects',
+      o.id::text,
+      null,
+      'storage.objects name or owner/owner_id fails kadam-cloud-files prefix or traversal rules',
+      'Inspect object via service_role and move/remove orphaned or mismatched object manually.'
+    from storage.objects o
+    where o.bucket_id = 'kadam-cloud-files'
+      and (
+        position('..' in o.name) > 0
+        or o.name ~* '%%2e%%2e'
+        or left(o.name, 1) = '/'
+        or position(chr(92) in o.name) > 0
+        or nullif(split_part(o.name, '/', 2), '') is null
+        or (%s)
+      )
+  $c$, v_storage_owner_mismatch);
+
+  select count(*) into v_conflict_count
+  from public.security_migration_conflicts
+  where migration_name = '20261212_02_comprehensive_security_hardening';
+
+  if v_conflict_count > 0 then
+    raise notice 'Migration 02 recorded % unsafe storage path conflict(s) in public.security_migration_conflicts without deleting or overwriting any rows.',
+      v_conflict_count;
+  end if;
+
+  for v_pol in
+    select policyname, cmd
+    from pg_policies
+    where schemaname = 'storage'
+      and tablename = 'objects'
+      and (
+        policyname ilike '%kadam-cloud-files%'
+        or coalesce(qual, '') ilike '%kadam-cloud-files%'
+        or coalesce(with_check, '') ilike '%kadam-cloud-files%'
+      )
+  loop
+    raise notice 'Dropping existing storage.objects policy % (cmd=%)', v_pol.policyname, v_pol.cmd;
+    execute format('drop policy if exists %I on storage.objects', v_pol.policyname);
+  end loop;
+
+  execute format($p$
+    create policy "Storage: read own kadam-cloud-files"
+      on storage.objects for select
+      to authenticated
+      using (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+      )
+  $p$, v_owner_using);
+
+  execute format($p$
+    create policy "Storage: upload own kadam-cloud-files"
+      on storage.objects for insert
+      to authenticated
+      with check (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+        and nullif(split_part(name, '/', 2), '') is not null
+      )
+  $p$, v_owner_using);
+
+  execute format($p$
+    create policy "Storage: update own kadam-cloud-files"
+      on storage.objects for update
+      to authenticated
+      using (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+      )
+      with check (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+        and nullif(split_part(name, '/', 2), '') is not null
+      )
+  $p$, v_owner_using, v_owner_check);
+
+  execute format($p$
+    create policy "Storage: delete own kadam-cloud-files"
+      on storage.objects for delete
+      to authenticated
+      using (
+        bucket_id = 'kadam-cloud-files'
+        and auth.uid() is not null
+        and auth.uid()::text = (storage.foldername(name))[1]
+        %s
+        and position('..' in name) = 0
+        and not (name ~* '%%2e%%2e')
+        and left(name, 1) <> '/'
+        and position(chr(92) in name) = 0
+      )
+  $p$, v_owner_using);
+end $$;
+
+commit;
+
+-- =============================================================================
+-- ROLLBACK & RECOVERY STRATEGY:
+--   1. Full recovery (recommended — restores prior policies, grants, triggers,
+--      cleared legacy token values and table structures atomically):
+--      pg_restore --clean --if-exists -d "$SUPABASE_DB_URL" kadam_cloud_pre_hardening02_backup.dump
+--   2. Emergency trigger/function rollback (if rolling back only DB-side
+--      protections without full pg_restore):
+--      drop trigger if exists trg_protect_profile_privileged_fields on public.profiles;
+--      drop trigger if exists trg_protect_shared_link_columns on public.shared_links;
+--      drop function if exists public.confirm_device_pairing(uuid, text, text, jsonb);
+--      drop function if exists public.consume_rate_limit(text, integer, integer);
+--      drop function if exists public.increment_share_view_count(uuid);
+--   3. Note on legacy share tokens:
+--      Because Section 6 clears plaintext token columns only after hashing
+--      into token_hash, legacy plaintext tokens can be recovered only from the
+--      Step 1 pg_dump backup (shared_links still resolves hashed tokens cleanly).
+-- =============================================================================
+
+    and coalesce(view_count, 0) = 0
+    and (
       (file_id is not null and folder_id is null and exists (select 1 from public.files f where f.id = shared_links.file_id and f.user_id = auth.uid()))
       or
       (folder_id is not null and file_id is null and exists (select 1 from public.folders d where d.id = shared_links.folder_id and d.user_id = auth.uid()))
