@@ -27,11 +27,15 @@ $$;
 
 CREATE TABLE public.profiles (
   id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
-  email text,
   display_name text,
   avatar_url text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  email text,
+  full_name text NOT NULL DEFAULT '',
   plan text NOT NULL DEFAULT 'Free',
-  storage_quota_bytes bigint NOT NULL DEFAULT 21474836480
+  storage_quota_bytes bigint NOT NULL DEFAULT 21474836480,
+  avatar_path text
 );
 CREATE TABLE public.folders (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -51,8 +55,8 @@ CREATE TABLE public.files (
 CREATE TABLE public.albums (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-  name text NOT NULL DEFAULT 'Album',
-  cover_file_id uuid REFERENCES public.files(id) ON DELETE SET NULL,
+  name text NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('album', 'playlist')),
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE public.album_items (
@@ -62,22 +66,6 @@ CREATE TABLE public.album_items (
   file_id uuid NOT NULL REFERENCES public.files(id) ON DELETE CASCADE,
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT album_items_album_file_key UNIQUE (album_id, file_id)
-);
-CREATE TABLE public.playlists (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-  name text NOT NULL,
-  description text NOT NULL DEFAULT '',
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE TABLE public.playlist_items (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-  playlist_id uuid NOT NULL REFERENCES public.playlists(id) ON DELETE CASCADE,
-  file_id uuid NOT NULL REFERENCES public.files(id) ON DELETE CASCADE,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT playlist_items_playlist_file_key UNIQUE (playlist_id, file_id)
 );
 CREATE TABLE public.shared_links (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -128,10 +116,10 @@ CREATE POLICY "legacy kadam-cloud-files read" ON storage.objects
   FOR SELECT TO authenticated USING (bucket_id = 'kadam-cloud-files');
 
 -- Seed one user plus owned storage/file rows to exercise backfills and ownership checks.
-INSERT INTO auth.users(id, email, raw_user_meta_data)
-VALUES ('11111111-1111-4111-8111-111111111111', 'fixture@example.invalid', '{}'::jsonb);
-INSERT INTO public.profiles(id, email, display_name)
-VALUES ('11111111-1111-4111-8111-111111111111', 'fixture@example.invalid', 'Fixture');
+INSERT INTO auth.users(id, raw_user_meta_data)
+VALUES ('11111111-1111-4111-8111-111111111111', '{}'::jsonb);
+INSERT INTO public.profiles(id, email, display_name, full_name, plan, storage_quota_bytes)
+VALUES ('11111111-1111-4111-8111-111111111111', 'fixture@example.invalid', 'Fixture', 'Fixture', 'Pro', 107374182400);
 INSERT INTO public.folders(id, user_id, name)
 VALUES ('22222222-2222-4222-8222-222222222222', '11111111-1111-4111-8111-111111111111', 'Fixture folder');
 INSERT INTO public.files(id, user_id, folder_id, name, storage_path)

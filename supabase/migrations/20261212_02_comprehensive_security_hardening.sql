@@ -142,14 +142,110 @@ end $$;
 alter table public.profiles
   add column if not exists full_name text not null default '',
   add column if not exists avatar_path text,
-  add column if not exists plan_name text not null default 'Free',
-  add column if not exists storage_limit_bytes bigint not null default 21474836480,
+  -- Add canonical billing columns nullable first so legacy values can be copied
+  -- before defaults are applied (otherwise a default would mask paid quotas).
+  add column if not exists plan_name text,
+  add column if not exists storage_limit_bytes bigint,
   add column if not exists default_view text not null default 'list',
   add column if not exists birth_day text not null default '',
   add column if not exists birth_month text not null default '',
   add column if not exists birth_year text not null default '',
   add column if not exists country text not null default 'India',
   add column if not exists updated_at timestamptz not null default now();
+
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'profiles' and column_name = 'display_name'
+  ) then
+    execute $q$
+      update public.profiles
+      set full_name = coalesce(nullif(full_name, ''), nullif(display_name, ''), '')
+      where full_name = ''
+    $q$;
+  end if;
+
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'profiles' and column_name = 'plan'
+  ) then
+    execute $q$
+      update public.profiles
+      set plan_name = coalesce(nullif(plan_name, ''), nullif(plan, ''), 'Free')
+      where plan_name is null or plan_name = ''
+    $q$;
+  end if;
+
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'profiles' and column_name = 'storage_quota_bytes'
+  ) then
+    execute $q$
+      update public.profiles
+      set storage_limit_bytes = coalesce(storage_limit_bytes, storage_quota_bytes, 21474836480)
+      where storage_limit_bytes is null
+    $q$;
+  end if;
+
+  update public.profiles set plan_name = 'Free' where plan_name is null or plan_name = '';
+  update public.profiles set storage_limit_bytes = 21474836480 where storage_limit_bytes is null;
+end $$;
+
+alter table public.profiles
+  alter column plan_name set default 'Free',
+  alter column plan_name set not null,
+  alter column storage_limit_bytes set default 21474836480,
+  alter column storage_limit_bytes set not null;
+
+-- Keep the Android app's legacy read columns in sync with the canonical Web
+-- billing columns. Only service_role may change billing fields.
+create or replace function public.sync_profile_legacy_billing_fields()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text := coalesce(current_setting('request.jwt.claim.role', true), auth.role());
+  v_new jsonb := to_jsonb(new);
+  v_old jsonb;
+begin
+  if v_role = 'service_role' then
+    if tg_op = 'UPDATE' then
+      v_old := to_jsonb(old);
+      if v_new->>'plan_name' is distinct from v_old->>'plan_name' then
+        v_new := jsonb_set(v_new, '{plan}', coalesce(to_jsonb(v_new->>'plan_name'), 'null'::jsonb), true);
+      elsif v_new->>'plan' is distinct from v_old->>'plan' then
+        v_new := jsonb_set(v_new, '{plan_name}', coalesce(to_jsonb(v_new->>'plan'), 'null'::jsonb), true);
+      end if;
+      if v_new->>'storage_limit_bytes' is distinct from v_old->>'storage_limit_bytes' then
+        v_new := jsonb_set(v_new, '{storage_quota_bytes}', coalesce(to_jsonb(v_new->>'storage_limit_bytes'), 'null'::jsonb), true);
+      elsif v_new->>'storage_quota_bytes' is distinct from v_old->>'storage_quota_bytes' then
+        v_new := jsonb_set(v_new, '{storage_limit_bytes}', coalesce(to_jsonb(v_new->>'storage_quota_bytes'), 'null'::jsonb), true);
+      end if;
+    else
+      if coalesce(v_new->>'plan_name', 'Free') = 'Free' and coalesce(v_new->>'plan', 'Free') <> 'Free' then
+        v_new := jsonb_set(v_new, '{plan_name}', to_jsonb(v_new->>'plan'), true);
+      else
+        v_new := jsonb_set(v_new, '{plan}', coalesce(to_jsonb(v_new->>'plan_name'), 'null'::jsonb), true);
+      end if;
+      if coalesce(v_new->>'storage_limit_bytes', '21474836480') = '21474836480'
+         and coalesce(v_new->>'storage_quota_bytes', '21474836480') <> '21474836480' then
+        v_new := jsonb_set(v_new, '{storage_limit_bytes}', to_jsonb(v_new->>'storage_quota_bytes'), true);
+      else
+        v_new := jsonb_set(v_new, '{storage_quota_bytes}', coalesce(to_jsonb(v_new->>'storage_limit_bytes'), 'null'::jsonb), true);
+      end if;
+    end if;
+    new := jsonb_populate_record(new, v_new);
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists trg_sync_profile_legacy_billing_fields on public.profiles;
+create trigger trg_sync_profile_legacy_billing_fields
+  before insert or update on public.profiles
+  for each row execute procedure public.sync_profile_legacy_billing_fields();
 
 create table if not exists public.user_devices (
   id uuid primary key default gen_random_uuid(),
@@ -293,9 +389,8 @@ on conflict (id) do nothing;
 alter table public.profiles enable row level security;
 revoke all on table public.profiles from public, anon, authenticated;
 grant select, delete on table public.profiles to authenticated;
--- Restrict profile creation to explicitly approved columns. RLS below additionally
--- forces plan_name/storage_limit_bytes to the Free-tier defaults on INSERT.
-grant insert (id, full_name, avatar_path, plan_name, storage_limit_bytes, default_view, birth_day, birth_month, birth_year, country, updated_at)
+revoke insert on table public.profiles from authenticated;
+grant insert (id, email, full_name, avatar_path, default_view, birth_day, birth_month, birth_year, country, updated_at)
   on table public.profiles to authenticated;
 grant update (full_name, avatar_path, default_view, birth_day, birth_month, birth_year, country, updated_at)
   on table public.profiles to authenticated;
@@ -309,7 +404,7 @@ as $$
 declare
   v_role text := coalesce(current_setting('request.jwt.claim.role', true), auth.role());
 begin
-  if v_role is distinct from 'service_role' then
+  if v_role is distinct from 'service_role' and v_role is distinct from 'supabase_auth_admin' then
     if new.id is distinct from old.id then
       raise exception 'Profile id cannot be modified.' using errcode = '42501';
     end if;
@@ -357,6 +452,35 @@ exception
   when insufficient_privilege then
     raise notice 'Skipped auth.users email sync trigger due to insufficient_privilege; server /api/auth/session handles email sync.';
 end $$;
+
+-- Never trust a client-supplied profile email. Resolve it from the authenticated
+-- Auth user on INSERT; the auth.users trigger above keeps it synchronized later.
+create or replace function public.set_profile_email_from_auth_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text := coalesce(current_setting('request.jwt.claim.role', true), auth.role());
+begin
+  if v_role is distinct from 'service_role' then
+    select u.email into new.email
+    from auth.users u
+    where u.id = new.id;
+    if not found then
+      raise exception 'Profile must reference an existing authenticated user.' using errcode = '23503';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.set_profile_email_from_auth_user() from public, anon, authenticated;
+drop trigger if exists trg_set_profile_email_from_auth_user on public.profiles;
+create trigger trg_set_profile_email_from_auth_user
+  before insert on public.profiles
+  for each row execute procedure public.set_profile_email_from_auth_user();
 
 create policy "Profiles: select own"
   on public.profiles for select to authenticated using (auth.uid() = id);
@@ -450,6 +574,9 @@ create policy "Files: update own" on public.files for update to authenticated
   );
 create policy "Files: delete own" on public.files for delete to authenticated using (auth.uid() = user_id);
 
+-- Existing Kadam Cloud databases may predate the optional album cover column.
+alter table public.albums
+  add column if not exists cover_file_id uuid references public.files(id) on delete set null;
 grant select, insert, update, delete on table public.albums to authenticated;
 drop trigger if exists trg_albums_immutable_user on public.albums;
 create trigger trg_albums_immutable_user
@@ -490,6 +617,28 @@ create policy "Album items: update own" on public.album_items for update to auth
   );
 create policy "Album items: delete own" on public.album_items for delete to authenticated using (auth.uid() = user_id);
 
+-- Create Web playlist tables when upgrading databases that only had Android's
+-- albums(kind = 'playlist') representation. Existing Android rows are untouched.
+create table if not exists public.playlists (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null,
+  description text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.playlist_items (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  playlist_id uuid not null references public.playlists(id) on delete cascade,
+  file_id uuid not null references public.files(id) on delete cascade,
+  position integer not null default 0,
+  created_at timestamptz not null default now(),
+  unique (playlist_id, file_id)
+);
+create index if not exists idx_playlist_items_order
+  on public.playlist_items(playlist_id, position, created_at);
 grant select, insert, update, delete on table public.playlists to authenticated;
 drop trigger if exists trg_playlists_immutable_user on public.playlists;
 create trigger trg_playlists_immutable_user
@@ -714,7 +863,7 @@ as $$
 declare
   v_role text := coalesce(current_setting('request.jwt.claim.role', true), auth.role());
 begin
-  if v_role is distinct from 'service_role' then
+  if v_role is distinct from 'service_role' and v_role is distinct from 'supabase_auth_admin' then
     if new.user_id is distinct from old.user_id then
       raise exception 'Ownership column user_id cannot be modified.' using errcode = '42501';
     end if;
@@ -847,10 +996,10 @@ begin
         execute format('grant select, insert, update, delete on table public.%I to authenticated', v_legacy);
         execute format('drop trigger if exists trg_%I_immutable_user on public.%I', v_legacy, v_legacy);
         execute format('create trigger trg_%I_immutable_user before update on public.%I for each row execute procedure public.enforce_immutable_user_id()', v_legacy, v_legacy);
-        execute format('create policy %I on public.%I for select to authenticated using (auth.uid() = user_id)', v_legacy || ': select own', v_legacy);
-        execute format('create policy %I on public.%I for insert to authenticated with check (auth.uid() = user_id)', v_legacy || ': insert own', v_legacy);
-        execute format('create policy %I on public.%I for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)', v_legacy || ': update own', v_legacy);
-        execute format('create policy %I on public.%I for delete to authenticated using (auth.uid() = user_id)', v_legacy || ': delete own', v_legacy);
+        execute format('create policy %L on public.%I for select to authenticated using (auth.uid() = user_id)', v_legacy || ': select own', v_legacy);
+        execute format('create policy %L on public.%I for insert to authenticated with check (auth.uid() = user_id)', v_legacy || ': insert own', v_legacy);
+        execute format('create policy %L on public.%I for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)', v_legacy || ': update own', v_legacy);
+        execute format('create policy %L on public.%I for delete to authenticated using (auth.uid() = user_id)', v_legacy || ': delete own', v_legacy);
       else
         raise notice 'Legacy table public.% exists without user_id column; keeping default-deny RLS.', v_legacy;
       end if;

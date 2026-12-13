@@ -619,7 +619,7 @@ test('Blocker 5: Client replaces profiles.upsert with owner-verified insert + 23
   // Static check: no .from('profiles').upsert( anywhere in src/lib/cloudClient.ts
   assert.equal(/from\(\s*['"]profiles['"]\s*\)\s*\.upsert\s*\(/s.test(cloudClientSource), false);
 
-  // Case 1: Missing profile creates via INSERT (not UPSERT) with default plan_name/storage_limit_bytes
+  // Case 1: Missing profile INSERT omits privileged billing columns; DB defaults supply them.
   const insertPayloads: Array<Record<string, any>> = [];
   const mock1 = createMockSupabase({
     disallowProfileUpsert: true,
@@ -634,8 +634,8 @@ test('Blocker 5: Client replaces profiles.upsert with owner-verified insert + 23
   assert.equal(profile1.storageLimitBytes, 21474836480);
   assert.equal(mock1.upsertCalls.length, 0);
   assert.equal(insertPayloads.length, 1);
-  assert.equal(insertPayloads[0].plan_name, 'Free');
-  assert.equal(insertPayloads[0].storage_limit_bytes, 21474836480);
+  assert.equal('plan_name' in insertPayloads[0], false);
+  assert.equal('storage_limit_bytes' in insertPayloads[0], false);
 
   // Case 2: Concurrent auth trigger creates profile row between SELECT and INSERT (23505 race) -> recovers via re-select
   const mock2 = createMockSupabase({
