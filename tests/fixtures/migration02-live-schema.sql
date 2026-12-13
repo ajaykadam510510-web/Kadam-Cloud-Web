@@ -13,6 +13,7 @@ CREATE SCHEMA IF NOT EXISTS storage;
 
 CREATE TABLE auth.users (
   id uuid PRIMARY KEY,
+  email text,
   raw_user_meta_data jsonb NOT NULL DEFAULT '{}'::jsonb
 );
 CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid
@@ -110,8 +111,8 @@ CREATE POLICY "legacy kadam-cloud-files read" ON storage.objects
   FOR SELECT TO authenticated USING (bucket_id = 'kadam-cloud-files');
 
 -- Seed one user plus owned storage/file rows to exercise backfills and ownership checks.
-INSERT INTO auth.users(id, raw_user_meta_data)
-VALUES ('11111111-1111-4111-8111-111111111111', '{}'::jsonb);
+INSERT INTO auth.users(id, email, raw_user_meta_data)
+VALUES ('11111111-1111-4111-8111-111111111111', 'fixture@example.invalid', '{}'::jsonb);
 INSERT INTO public.profiles(id, email, display_name)
 VALUES ('11111111-1111-4111-8111-111111111111', 'fixture@example.invalid', 'Fixture');
 INSERT INTO public.folders(id, user_id, name)
