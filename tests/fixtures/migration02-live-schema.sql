@@ -63,6 +63,22 @@ CREATE TABLE public.album_items (
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT album_items_album_file_key UNIQUE (album_id, file_id)
 );
+CREATE TABLE public.playlists (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  description text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE public.playlist_items (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  playlist_id uuid NOT NULL REFERENCES public.playlists(id) ON DELETE CASCADE,
+  file_id uuid NOT NULL REFERENCES public.files(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT playlist_items_playlist_file_key UNIQUE (playlist_id, file_id)
+);
 CREATE TABLE public.shared_links (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
