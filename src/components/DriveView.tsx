@@ -435,11 +435,130 @@ export function DriveView({
   const columnsMenuRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const dragDepthRef = useRef(0);
+  const desktopContentRef = useRef<HTMLDivElement>(null);
+  const marqueeCleanupRef = useRef<(() => void) | null>(null);
+  const [marqueeBox, setMarqueeBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
 
   useEffect(() => {
     setSelectedIds(new Set());
     setOpenDropdown(null);
+    marqueeCleanupRef.current?.();
+    setMarqueeBox(null);
   }, [currentFolderId, mode]);
+
+  useEffect(() => {
+    return () => {
+      marqueeCleanupRef.current?.();
+    };
+  }, []);
+
+  const handleDesktopMarqueeMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || loading || mode === 'recents') return;
+    if (visibleFolders.length === 0 && visibleFiles.length === 0) return;
+
+    const targetEl = e.target as HTMLElement | null;
+    if (!targetEl) return;
+    if (
+      targetEl.closest(
+        'button, a, input, select, textarea, thead, [role="menu"], [data-row-menu]'
+      )
+    ) {
+      return;
+    }
+
+    const contentEl = desktopContentRef.current;
+    if (!contentEl) return;
+
+    const initialRect = contentEl.getBoundingClientRect();
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const startLocalX = Math.max(0, Math.min(initialRect.width, e.clientX - initialRect.left));
+    const startLocalY = Math.max(0, Math.min(initialRect.height, e.clientY - initialRect.top));
+    const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+    const baseSelection = new Set(additive ? selectedIds : []);
+    let dragActive = false;
+
+    marqueeCleanupRef.current?.();
+
+    const updateSelectionForBox = (box: {
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+    }) => {
+      const rect = contentEl.getBoundingClientRect();
+      const boxLeft = rect.left + box.left;
+      const boxTop = rect.top + box.top;
+      const boxRight = boxLeft + box.width;
+      const boxBottom = boxTop + box.height;
+
+      const next = new Set<string>(additive ? baseSelection : []);
+      const items = contentEl.querySelectorAll<HTMLElement>('[data-select-key]');
+      items.forEach((itemEl) => {
+        const key = itemEl.dataset.selectKey;
+        if (!key) return;
+        const itemRect = itemEl.getBoundingClientRect();
+        if (
+          itemRect.left < boxRight &&
+          itemRect.right > boxLeft &&
+          itemRect.top < boxBottom &&
+          itemRect.bottom > boxTop
+        ) {
+          next.add(key);
+        }
+      });
+      setSelectedIds(next);
+    };
+
+    const onMouseMove = (ev: MouseEvent) => {
+      const dx = ev.clientX - startClientX;
+      const dy = ev.clientY - startClientY;
+      if (!dragActive && Math.hypot(dx, dy) < 5) {
+        return;
+      }
+      if (!dragActive) {
+        dragActive = true;
+        setMenuRowId(null);
+        window.getSelection()?.removeAllRanges();
+      }
+      const curRect = contentEl.getBoundingClientRect();
+      const curLocalX = Math.max(0, Math.min(curRect.width, ev.clientX - curRect.left));
+      const curLocalY = Math.max(0, Math.min(curRect.height, ev.clientY - curRect.top));
+      const nextBox = {
+        left: Math.min(startLocalX, curLocalX),
+        top: Math.min(startLocalY, curLocalY),
+        width: Math.abs(curLocalX - startLocalX),
+        height: Math.abs(curLocalY - startLocalY),
+      };
+      setMarqueeBox(nextBox);
+      updateSelectionForBox(nextBox);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('blur', cleanup);
+      marqueeCleanupRef.current = null;
+      setMarqueeBox(null);
+    };
+
+    const onMouseUp = () => {
+      if (!dragActive && !additive && !targetEl.closest('[data-select-key]')) {
+        setSelectedIds(new Set());
+      }
+      cleanup();
+    };
+
+    marqueeCleanupRef.current = cleanup;
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('blur', cleanup);
+  };
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -2222,6 +2341,23 @@ export function DriveView({
       <div className="flex-1 flex gap-5 min-h-0 overflow-hidden relative">
         {dropOverlay}
         <div className="flex-1 overflow-y-auto min-w-0">
+          <div
+            ref={desktopContentRef}
+            onMouseDown={handleDesktopMarqueeMouseDown}
+            className={`relative min-h-full ${marqueeBox ? 'select-none' : ''}`}
+          >
+            {marqueeBox && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute z-30 border border-dotted border-[#8E8E8E] bg-white/[0.04]"
+                style={{
+                  left: marqueeBox.left,
+                  top: marqueeBox.top,
+                  width: marqueeBox.width,
+                  height: marqueeBox.height,
+                }}
+              />
+            )}
           {loading ? (
             <div className="divide-y divide-[#1E1E1E]">
               {[0, 1, 2, 3, 4, 5].map((i) => (
@@ -2498,6 +2634,7 @@ export function DriveView({
                 return (
                   <div
                     key={folder.id}
+                    data-select-key={rowKey}
                     onClick={() => setActiveItemId(rowKey)}
                     onDoubleClick={() => onOpenFolder(folder.id)}
                     className={`group rounded-[6px] border p-3.5 transition-colors cursor-pointer relative ${
@@ -2589,6 +2726,7 @@ export function DriveView({
                 return (
                   <div
                     key={file.id}
+                    data-select-key={rowKey}
                     onClick={() => setActiveItemId(rowKey)}
                     onDoubleClick={() => onPreviewFile(file, visibleFiles)}
                     className={`group rounded-[6px] border overflow-hidden transition-colors cursor-pointer ${
@@ -2840,6 +2978,7 @@ export function DriveView({
                     return (
                       <tr
                         key={folder.id}
+                        data-select-key={rowKey}
                         onClick={() => setActiveItemId(rowKey)}
                         className={`group ${
                           listDensity === 'compact' ? 'h-[36px]' : 'h-[44px]'
@@ -2976,7 +3115,11 @@ export function DriveView({
                               setMenuRowId(isMenuOpen ? null : rowKey);
                             }}
                             aria-label={`Actions for ${folder.name}`}
-                            className="p-1.5 rounded text-[#8E8E8E] hover:text-white hover:bg-[#2B2B2B]"
+                            className={`p-1.5 rounded transition-colors ${
+                              checked
+                                ? 'bg-[#2A2A2A] text-white'
+                                : 'text-[#8E8E8E] hover:text-white hover:bg-[#2B2B2B]'
+                            }`}
                           >
                             <MoreVertical size={15} />
                           </button>
@@ -3035,6 +3178,7 @@ export function DriveView({
                     return (
                       <tr
                         key={file.id}
+                        data-select-key={rowKey}
                         onClick={() => setActiveItemId(rowKey)}
                         className={`group ${
                           listDensity === 'compact' ? 'h-[36px]' : 'h-[44px]'
@@ -3173,7 +3317,11 @@ export function DriveView({
                               setMenuRowId(isMenuOpen ? null : rowKey);
                             }}
                             aria-label={`Actions for ${file.name}`}
-                            className="p-1.5 rounded text-[#8E8E8E] hover:text-white hover:bg-[#2B2B2B]"
+                            className={`p-1.5 rounded transition-colors ${
+                              checked
+                                ? 'bg-[#2A2A2A] text-white'
+                                : 'text-[#8E8E8E] hover:text-white hover:bg-[#2B2B2B]'
+                            }`}
                           >
                             <MoreVertical size={15} />
                           </button>
@@ -3264,6 +3412,7 @@ export function DriveView({
               </table>
             </div>
           )}
+          </div>
         </div>
 
         {/* Optional Right Info Inspector Drawer matching screenshot */}
