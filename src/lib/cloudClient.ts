@@ -35,6 +35,11 @@ import { isMissingTableOrColumnError, sanitizeSupabaseError } from './errorSanit
 import { generateSecureShareToken, hashShareToken } from './shareToken';
 import { validateStrongPassword } from './passwordPolicy';
 import type { CloudContact, CloudNote } from '../types/cloud';
+import {
+  extractExifFromBlobOrBuffer,
+  isExifCandidateNameOrMime,
+  setCachedExifMetadata,
+} from './exifMetadata';
 
 export function mapFolderRow(r: Record<string, any>): CloudFolder {
   const trashMeta = detectRowTrashMetadata(r);
@@ -2094,21 +2099,113 @@ export class CloudClient {
     }
   }
 
-  async uploadFiles(
+  private async uploadStorageObjectWithProgress(
+    supabaseUrl: string,
+    anonKey: string,
+    accessToken: string,
+    bucket: string,
+    storagePath: string,
+    file: File,
+    onByteProgress?: (loaded: number, total: number) => void
+  ): Promise<void> {
+    if (typeof XMLHttpRequest === 'undefined' || !supabaseUrl || !anonKey || !accessToken) {
+      const sb = this.getSupabase();
+      const { error: uploadErr } = await sb.storage
+        .from(bucket)
+        .upload(storagePath, file, { contentType: file.type || 'application/octet-stream' });
+      if (uploadErr) {
+        throw new Error(sanitizeSupabaseError(uploadErr, 'Unable to upload file to storage.'));
+      }
+      onByteProgress?.(file.size, Math.max(1, file.size));
+      return;
+    }
+
+    const encodedPath = storagePath
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    const endpoint = `${supabaseUrl.replace(/\/+$/, '')}/storage/v1/object/${encodeURIComponent(bucket)}/${encodedPath}`;
+
+    await new Promise<void>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', endpoint, true);
+      xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+      xhr.setRequestHeader('apikey', anonKey);
+      xhr.setRequestHeader('x-upsert', 'false');
+      xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onByteProgress?.(ev.loaded, ev.total);
+        }
+      };
+
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onByteProgress?.(file.size, Math.max(1, file.size));
+          resolve();
+          return;
+        }
+        let message = 'Unable to upload file to storage.';
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}') as { message?: string; error?: string };
+          if (parsed.message || parsed.error) {
+            message = sanitizeSupabaseError(parsed.message || parsed.error, message);
+          }
+        } catch {
+          // ignore JSON parse failure
+        }
+        reject(new Error(message));
+      };
+
+      xhr.onerror = () => {
+        reject(new Error('Network error while uploading file to storage.'));
+      };
+      xhr.onabort = () => {
+        reject(new Error('Upload was cancelled.'));
+      };
+      xhr.send(file);
+    });
+  }
+
+  async uploadFilesWithProgress(
     userId: string,
     fileList: File[],
     folderId: string | null,
-    onProgress?: (completed: number, total: number) => void,
+    callbacks?: {
+      onOverallProgress?: (completed: number, total: number) => void;
+      onFileState?: (
+        index: number,
+        state: {
+          status: 'uploading' | 'success' | 'error';
+          progressPct: number;
+          loadedBytes: number;
+          totalBytes: number;
+          error?: string;
+          uploadedFile?: CloudFile;
+        }
+      ) => void;
+    },
     parallelConnections = 6
-  ): Promise<CloudFile[]> {
+  ): Promise<{ uploaded: CloudFile[]; failedCount: number; errors: string[] }> {
     const cfg = await this.init();
     const sb = this.getSupabase();
     const ownerId = await this.resolveVerifiedUserId(userId);
-    const created: CloudFile[] = new Array(fileList.length);
+    const { data: sessionRes } = await sb.auth.getSession();
+    const accessToken = sessionRes.session?.access_token || '';
+    if (!accessToken) {
+      throw new Error('Authenticated user session is required to upload files.');
+    }
+
+    const created: Array<CloudFile | undefined> = new Array(fileList.length);
+    const errors: string[] = [];
     let nextIndex = 0;
     let completedCount = 0;
 
-    const workerCount = Math.max(1, Math.min(8, Math.round(parallelConnections / 2), fileList.length));
+    const workerCount = Math.max(
+      1,
+      Math.min(8, Math.round(parallelConnections / 2), fileList.length)
+    );
 
     const runWorker = async () => {
       while (true) {
@@ -2117,45 +2214,125 @@ export class CloudClient {
         if (idx >= fileList.length) break;
 
         const file = fileList[idx];
-        const safeName =
-          file.name.replace(/[^\w.\- ()]/g, '_').replace(/\.\.+/g, '_') || 'file';
-        const storagePath = `${ownerId}/${crypto.randomUUID()}-${safeName}`;
-        const { error: uploadErr } = await sb.storage
-          .from(cfg.storageBucket)
-          .upload(storagePath, file, { contentType: file.type || 'application/octet-stream' });
-        if (uploadErr) {
-          throw new Error(sanitizeSupabaseError(uploadErr, 'Unable to upload file to storage.'));
-        }
+        const totalBytes = Math.max(1, file.size);
+        callbacks?.onFileState?.(idx, {
+          status: 'uploading',
+          progressPct: 0,
+          loadedBytes: 0,
+          totalBytes: file.size,
+        });
 
-        const category = detectFileCategory(file.type || '', file.name);
-        const { data, error } = await sb
-          .from('files')
-          .insert({
-            user_id: ownerId,
-            folder_id: folderId,
-            name: file.name,
-            storage_path: storagePath,
-            mime_type: file.type || 'application/octet-stream',
-            size_bytes: file.size,
-            category,
-          })
-          .select('*')
-          .single();
-        if (error) {
-          // Clean up orphaned Storage object if metadata insert fails
-          await sb.storage.from(cfg.storageBucket).remove([storagePath]).catch(() => {});
-          throw new Error(sanitizeSupabaseError(error, 'Unable to save uploaded file metadata.'));
-        }
+        try {
+          if (!file.name) {
+            throw new Error('Invalid file name.');
+          }
+          // Extract EXIF read-only without mutating the original File object
+          const preExif = isExifCandidateNameOrMime(file.name, file.type)
+            ? await extractExifFromBlobOrBuffer(file, file.lastModified)
+            : null;
 
-        this.recordColumns('files', [data]);
-        created[idx] = mapFileRow(data);
-        completedCount += 1;
-        onProgress?.(completedCount, fileList.length);
+          const safeName =
+            file.name.replace(/[^\w.\- ()]/g, '_').replace(/\.\.+/g, '_') || 'file';
+          const storagePath = `${ownerId}/${crypto.randomUUID()}-${safeName}`;
+
+          await this.uploadStorageObjectWithProgress(
+            cfg.supabaseUrl,
+            cfg.supabaseAnonKey,
+            accessToken,
+            cfg.storageBucket,
+            storagePath,
+            file,
+            (loaded, total) => {
+              const pct = Math.min(95, Math.round((loaded / Math.max(1, total)) * 95));
+              callbacks?.onFileState?.(idx, {
+                status: 'uploading',
+                progressPct: pct,
+                loadedBytes: loaded,
+                totalBytes: file.size,
+              });
+            }
+          );
+
+          const category = detectFileCategory(file.type || '', file.name);
+          const { data, error } = await sb
+            .from('files')
+            .insert({
+              user_id: ownerId,
+              folder_id: folderId,
+              name: file.name,
+              storage_path: storagePath,
+              mime_type: file.type || 'application/octet-stream',
+              size_bytes: file.size,
+              category,
+            })
+            .select('*')
+            .single();
+
+          if (error) {
+            await sb.storage.from(cfg.storageBucket).remove([storagePath]).catch(() => {});
+            throw new Error(sanitizeSupabaseError(error, 'Unable to save uploaded file metadata.'));
+          }
+
+          if (preExif) {
+            setCachedExifMetadata(storagePath, preExif);
+          }
+
+          this.recordColumns('files', [data]);
+          const mapped = mapFileRow(data);
+          created[idx] = mapped;
+          completedCount += 1;
+          callbacks?.onOverallProgress?.(completedCount, fileList.length);
+          callbacks?.onFileState?.(idx, {
+            status: 'success',
+            progressPct: 100,
+            loadedBytes: file.size,
+            totalBytes: file.size,
+            uploadedFile: mapped,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Unable to upload file.';
+          errors.push(`${file.name}: ${msg}`);
+          completedCount += 1;
+          callbacks?.onOverallProgress?.(completedCount, fileList.length);
+          callbacks?.onFileState?.(idx, {
+            status: 'error',
+            progressPct: 0,
+            loadedBytes: 0,
+            totalBytes: totalBytes === 1 && file.size === 0 ? 0 : file.size,
+            error: msg,
+          });
+        }
       }
     };
 
     await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
-    return created.filter(Boolean);
+    return {
+      uploaded: created.filter((f): f is CloudFile => Boolean(f)),
+      failedCount: errors.length,
+      errors,
+    };
+  }
+
+  async uploadFiles(
+    userId: string,
+    fileList: File[],
+    folderId: string | null,
+    onProgress?: (completed: number, total: number) => void,
+    parallelConnections = 6
+  ): Promise<CloudFile[]> {
+    const result = await this.uploadFilesWithProgress(
+      userId,
+      fileList,
+      folderId,
+      {
+        onOverallProgress: onProgress,
+      },
+      parallelConnections
+    );
+    if (result.failedCount > 0 && result.uploaded.length === 0) {
+      throw new Error(result.errors[0] || 'File upload failed.');
+    }
+    return result.uploaded;
   }
 
   async updateFile(

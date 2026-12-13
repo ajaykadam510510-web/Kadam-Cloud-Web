@@ -49,6 +49,19 @@ import { FileTypeIcon, FolderGraphic } from './FileIcon';
 import { isHeicLikeFile, useResolvedImageUrl } from '../lib/heicPreview';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { getPublicShareUrl } from '../lib/shareUrl';
+import {
+  ensureExifMetadataForFile,
+  formatExposureTime,
+  getCachedExifMetadata,
+  ImageExifMetadata,
+  resolvePhotoCaptureDate,
+} from '../lib/exifMetadata';
+import { isTextOrCodeFile } from '../lib/textCodePreview';
+import { isOfficeDocumentFile } from '../lib/officePreview';
+import { PdfViewer } from './previews/PdfViewer';
+import { AudioPlayer, VideoPlayer } from './previews/MediaPlayers';
+import { CodePreview } from './previews/CodePreview';
+import { OfficePreview } from './previews/OfficePreview';
 
 export { isHeicLikeFile };
 
@@ -567,10 +580,12 @@ export function FilePreviewModal({
   onAddToCollection?: (file: CloudFile) => void;
 }) {
   const [url, setUrl] = useState<string | null>(null);
-  const [textPreview, setTextPreview] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [zoomPct, setZoomPct] = useState(100);
+  const [imageFitMode, setImageFitMode] = useState<'fit' | 'actual'>('fit');
+  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
+  const [imageExif, setImageExif] = useState<ImageExifMetadata | null>(null);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const dragOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
@@ -617,6 +632,8 @@ export function FilePreviewModal({
 
   useEffect(() => {
     setZoomPct(100);
+    setImageFitMode('fit');
+    setNaturalSize(null);
     setPan({ x: 0, y: 0 });
     setMoreOpen(false);
   }, [file?.id]);
@@ -674,12 +691,13 @@ export function FilePreviewModal({
       } else if (e.key === '-') {
         e.preventDefault();
         setZoomPct((z) => {
-          const next = Math.max(100, z - 25);
-          if (next === 100) setPan({ x: 0, y: 0 });
+          const next = Math.max(50, z - 25);
+          if (next <= 100) setPan({ x: 0, y: 0 });
           return next;
         });
       } else if (e.key === '0') {
         e.preventDefault();
+        setImageFitMode('fit');
         setZoomPct(100);
         setPan({ x: 0, y: 0 });
       } else if (e.key === ' ' && file.category === 'image' && galleryFiles.length > 1) {
@@ -711,40 +729,43 @@ export function FilePreviewModal({
   });
 
   useEffect(() => {
+    if (!file || file.category !== 'image') {
+      setImageExif(null);
+      return;
+    }
+    const cached = getCachedExifMetadata(file);
+    setImageExif(cached);
+    let active = true;
+    ensureExifMetadataForFile(file, (f) => cloudClient.getFileObjectUrl(f))
+      .then((meta) => {
+        if (active && meta) setImageExif(meta);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [file]);
+
+  useEffect(() => {
     if (!file || file.category === 'image') {
       setUrl(null);
-      setTextPreview(null);
       setError(null);
       return;
     }
     let active = true;
     let blobUrl: string | null = null;
     setUrl(null);
-    setTextPreview(null);
     setError(null);
 
     cloudClient
       .getFileObjectUrl(file)
-      .then(async (u) => {
+      .then((u) => {
         if (!active) {
           if (u.startsWith('blob:')) URL.revokeObjectURL(u);
           return;
         }
         if (u.startsWith('blob:')) blobUrl = u;
         setUrl(u);
-        if (
-          file.category === 'document' &&
-          (file.mimeType.startsWith('text/') ||
-            /\.(txt|md|json|csv)$/i.test(file.name))
-        ) {
-          try {
-            const resp = await fetch(u);
-            const txt = await resp.text();
-            if (active) setTextPreview(txt.slice(0, 12000));
-          } catch {
-            // ignore
-          }
-        }
       })
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : 'Unable to load preview');
@@ -761,7 +782,8 @@ export function FilePreviewModal({
   const displayName = getDisplayFileName(file);
   const imageReady = isImageFile && Boolean(imageState.url) && !imageState.imgFailed;
   const zoomScale = zoomPct / 100;
-  const sliderProgress = ((zoomPct - 100) / 200) * 100;
+  const sliderProgress = ((zoomPct - 50) / 250) * 100;
+  const canPanImage = isImageFile && (zoomScale > 1 || imageFitMode === 'actual');
 
   const toggleFullscreen = async () => {
     try {
@@ -959,14 +981,10 @@ export function FilePreviewModal({
 
         <div
           className={`w-full h-full flex items-center justify-center px-3 sm:px-14 py-2 overflow-hidden ${
-            isImageFile && zoomScale > 1
-              ? dragging
-                ? 'cursor-grabbing'
-                : 'cursor-grab'
-              : ''
+            canPanImage ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : ''
           }`}
           onMouseDown={(e) => {
-            if (!isImageFile || zoomScale <= 1) return;
+            if (!canPanImage) return;
             dragOriginRef.current = {
               x: e.clientX,
               y: e.clientY,
@@ -992,12 +1010,12 @@ export function FilePreviewModal({
           }}
           onWheel={(e) => {
             if (!isImageFile) return;
-            if (e.ctrlKey || zoomScale > 1) {
+            if (e.ctrlKey || zoomScale > 1 || imageFitMode === 'actual') {
               e.preventDefault();
               const delta = e.deltaY < 0 ? 15 : -15;
               setZoomPct((z) => {
-                const next = Math.min(300, Math.max(100, z + delta));
-                if (next === 100) setPan({ x: 0, y: 0 });
+                const next = Math.min(300, Math.max(50, z + delta));
+                if (next <= 100 && imageFitMode === 'fit') setPan({ x: 0, y: 0 });
                 return next;
               });
             }
@@ -1014,9 +1032,17 @@ export function FilePreviewModal({
                 alt={displayName}
                 draggable={false}
                 referrerPolicy="no-referrer"
+                onLoad={(e) => {
+                  const nw = e.currentTarget.naturalWidth;
+                  const nh = e.currentTarget.naturalHeight;
+                  if (nw > 0 && nh > 0) {
+                    setNaturalSize({ width: nw, height: nh });
+                  }
+                }}
                 onError={imageState.onImgError}
                 onDoubleClick={() => {
-                  if (zoomPct > 100) {
+                  if (zoomPct > 100 || imageFitMode === 'actual') {
+                    setImageFitMode('fit');
                     setZoomPct(100);
                     setPan({ x: 0, y: 0 });
                   } else {
@@ -1024,11 +1050,19 @@ export function FilePreviewModal({
                   }
                 }}
                 style={{
+                  ...(imageFitMode === 'actual' && naturalSize
+                    ? {
+                        width: `${naturalSize.width}px`,
+                        height: `${naturalSize.height}px`,
+                        maxWidth: 'none',
+                        maxHeight: 'none',
+                      }
+                    : {}),
                   transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoomScale})`,
                 }}
-                className={`max-w-full max-h-full object-contain ${
-                  dragging ? '' : 'transition-transform duration-150 ease-out'
-                }`}
+                className={`${
+                  imageFitMode === 'actual' ? 'shrink-0' : 'max-w-full max-h-full object-contain'
+                } ${dragging ? '' : 'transition-transform duration-150 ease-out'}`}
               />
             ) : (
               <div className="bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-8 text-center max-w-sm">
@@ -1056,23 +1090,39 @@ export function FilePreviewModal({
           ) : !url ? (
             <p className="text-[14px] text-[#A3A3A3]">Loading preview...</p>
           ) : file.category === 'video' ? (
-            <video src={url} controls autoPlay className="max-w-full max-h-full rounded-[4px]" />
-          ) : file.category === 'audio' ? (
-            <div className="w-full max-w-md bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-6 text-center space-y-4">
-              <FileTypeIcon category="audio" name={displayName} size={40} />
-              <p className="text-[14px] font-semibold text-white truncate">{displayName}</p>
-              <audio src={url} controls autoPlay className="w-full" />
-            </div>
-          ) : file.category === 'pdf' ? (
-            <iframe
-              src={url}
-              title={displayName}
-              className="w-full h-full max-w-5xl bg-white rounded-[4px]"
+            <VideoPlayer
+              url={url}
+              fileName={displayName}
+              onDownload={() => onDownload(file)}
             />
-          ) : textPreview !== null ? (
-            <pre className="w-full max-w-4xl max-h-full overflow-auto bg-[#1A1A1A] border border-[#2C2C2C] rounded-[6px] p-5 text-[13px] font-mono text-[#E5E5E5] whitespace-pre-wrap select-text">
-              {textPreview}
-            </pre>
+          ) : file.category === 'audio' ? (
+            <AudioPlayer
+              url={url}
+              fileName={displayName}
+              mimeType={file.mimeType}
+              sizeBytes={file.sizeBytes}
+              onDownload={() => onDownload(file)}
+            />
+          ) : file.category === 'pdf' ? (
+            <PdfViewer
+              url={url}
+              fileName={displayName}
+              onDownload={() => onDownload(file)}
+            />
+          ) : isOfficeDocumentFile(displayName, file.mimeType) ? (
+            <OfficePreview
+              url={url}
+              fileName={displayName}
+              mimeType={file.mimeType}
+              onDownload={() => onDownload(file)}
+            />
+          ) : isTextOrCodeFile(displayName, file.mimeType) ? (
+            <CodePreview
+              url={url}
+              fileName={displayName}
+              mimeType={file.mimeType}
+              onDownload={() => onDownload(file)}
+            />
           ) : (
             <div className="bg-[#1E1E1E] border border-[#2D2D2D] rounded-[8px] p-8 text-center max-w-sm">
               <div className="flex justify-center mb-3">
@@ -1138,6 +1188,59 @@ export function FilePreviewModal({
                 <dt className="text-[#8E8E8E]">Size</dt>
                 <dd className="text-[#E5E5E5] tabular-nums">{formatBytes(file.sizeBytes)}</dd>
               </div>
+              {isImageFile && (naturalSize || (imageExif?.width && imageExif?.height)) && (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Dimensions</dt>
+                  <dd className="text-[#E5E5E5] tabular-nums">
+                    {naturalSize
+                      ? `${naturalSize.width} × ${naturalSize.height}`
+                      : `${imageExif?.width} × ${imageExif?.height}`}
+                  </dd>
+                </div>
+              )}
+              {isImageFile && imageExif?.dateTimeOriginal && (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Captured (EXIF)</dt>
+                  <dd className="text-[#E5E5E5] tabular-nums text-right">
+                    {formatDateTime(resolvePhotoCaptureDate(file, imageExif).iso)}
+                  </dd>
+                </div>
+              )}
+              {isImageFile && (imageExif?.cameraMake || imageExif?.cameraModel) && (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Camera</dt>
+                  <dd className="text-[#E5E5E5] text-right truncate max-w-[155px]">
+                    {[imageExif.cameraMake, imageExif.cameraModel].filter(Boolean).join(' ')}
+                  </dd>
+                </div>
+              )}
+              {isImageFile && imageExif?.lensModel && (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[#8E8E8E]">Lens</dt>
+                  <dd className="text-[#E5E5E5] text-right truncate max-w-[155px]">
+                    {imageExif.lensModel}
+                  </dd>
+                </div>
+              )}
+              {isImageFile &&
+                (imageExif?.fNumber ||
+                  imageExif?.exposureTime ||
+                  imageExif?.iso ||
+                  imageExif?.focalLength) && (
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-[#8E8E8E]">Exposure</dt>
+                    <dd className="text-[#E5E5E5] text-right tabular-nums">
+                      {[
+                        imageExif.fNumber ? `f/${imageExif.fNumber}` : null,
+                        formatExposureTime(imageExif.exposureTime),
+                        imageExif.iso ? `ISO ${imageExif.iso}` : null,
+                        imageExif.focalLength ? `${Math.round(imageExif.focalLength)}mm` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </dd>
+                  </div>
+                )}
               <div className="flex justify-between gap-3">
                 <dt className="text-[#8E8E8E]">Date added</dt>
                 <dd className="text-[#E5E5E5] tabular-nums">{formatDateTime(file.createdAt)}</dd>
@@ -1179,15 +1282,49 @@ export function FilePreviewModal({
           {slideshowPlaying ? <Pause size={18} /> : <Play size={18} />}
         </button>
 
-        {/* Bottom-Center Zoom Slider for Images */}
+        {/* Bottom-Center Zoom & Fit/1:1 Controls for Images */}
         {isImageFile ? (
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setImageFitMode('fit');
+                setZoomPct(100);
+                setPan({ x: 0, y: 0 });
+              }}
+              title="Fit to screen"
+              className={`h-[26px] px-2.5 rounded-full text-[11.5px] font-medium transition-colors ${
+                imageFitMode === 'fit'
+                  ? 'bg-[#2C2C2C] text-white'
+                  : 'text-[#A3A3A3] hover:text-white hover:bg-white/10'
+              }`}
+            >
+              Fit
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setImageFitMode('actual');
+                setZoomPct(100);
+                setPan({ x: 0, y: 0 });
+              }}
+              title="Original size (1:1)"
+              className={`h-[26px] px-2.5 rounded-full text-[11.5px] font-medium transition-colors tabular-nums ${
+                imageFitMode === 'actual'
+                  ? 'bg-[#2C2C2C] text-white'
+                  : 'text-[#A3A3A3] hover:text-white hover:bg-white/10'
+              }`}
+            >
+              1:1
+            </button>
+
             <button
               type="button"
               onClick={() =>
                 setZoomPct((z) => {
-                  const next = Math.max(100, z - 25);
-                  if (next === 100) setPan({ x: 0, y: 0 });
+                  const next = Math.max(50, z - 25);
+                  if (next <= 100 && imageFitMode === 'fit') setPan({ x: 0, y: 0 });
                   return next;
                 })
               }
@@ -1200,7 +1337,7 @@ export function FilePreviewModal({
 
             <input
               type="range"
-              min={100}
+              min={50}
               max={300}
               step={5}
               value={zoomPct}
@@ -1208,12 +1345,12 @@ export function FilePreviewModal({
               onChange={(e) => {
                 const next = Number(e.target.value);
                 setZoomPct(next);
-                if (next === 100) setPan({ x: 0, y: 0 });
+                if (next <= 100 && imageFitMode === 'fit') setPan({ x: 0, y: 0 });
               }}
               style={{
                 background: `linear-gradient(to right, #ffffff ${sliderProgress}%, #4a4a4a ${sliderProgress}%)`,
               }}
-              className="w-32 sm:w-44 h-[3px] rounded-full appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow [&::-moz-range-thumb]:w-3.5 [&::-moz-range-thumb]:h-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:border-0"
+              className="w-24 sm:w-40 h-[3px] rounded-full appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow [&::-moz-range-thumb]:w-3.5 [&::-moz-range-thumb]:h-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:border-0"
             />
 
             <button
@@ -1225,6 +1362,10 @@ export function FilePreviewModal({
             >
               <ImageIcon size={19} strokeWidth={1.8} />
             </button>
+
+            <span className="hidden sm:inline text-[11.5px] text-[#A3A3A3] tabular-nums w-10">
+              {zoomPct}%
+            </span>
           </div>
         ) : (
           <div />

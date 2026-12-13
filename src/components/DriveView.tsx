@@ -432,6 +432,7 @@ export function DriveView({
   const filterBarRef = useRef<HTMLDivElement>(null);
   const columnsMenuRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const dragDepthRef = useRef(0);
 
   useEffect(() => {
     setSelectedIds(new Set());
@@ -945,8 +946,15 @@ export function DriveView({
     }
   };
 
+  const isFileDragEvent = (e: DragEvent<HTMLDivElement>) => {
+    const types = e.dataTransfer?.types;
+    return Boolean(types && Array.from(types).includes('Files'));
+  };
+
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
     setDraggingOver(false);
     if (mode !== 'drive') return;
     const dropped = Array.from(e.dataTransfer.files || []);
@@ -972,20 +980,51 @@ export function DriveView({
 
   const hasFilters = typeFilter !== 'all' || modifiedFilter !== 'all' || addedFilter !== 'all';
 
+  const currentFolderName =
+    breadcrumbs.length > 0 ? breadcrumbs[breadcrumbs.length - 1].name : 'Cloud drive';
+
   return (
     <div
       className={`flex-1 flex flex-col min-h-0 px-4 md:px-6 pt-2 pb-6 relative ${
-        draggingOver ? 'ring-2 ring-inset ring-[#4A90E2]/70 bg-[#18202C]/30' : ''
+        draggingOver ? 'ring-2 ring-inset ring-[#4A90E2]/80 bg-[#18202C]/25' : ''
       }`}
-      onDragOver={(e) => {
-        if (mode === 'drive') {
+      onDragEnter={(e) => {
+        if (mode === 'drive' && isFileDragEvent(e)) {
           e.preventDefault();
+          dragDepthRef.current += 1;
           setDraggingOver(true);
         }
       }}
-      onDragLeave={() => setDraggingOver(false)}
+      onDragOver={(e) => {
+        if (mode === 'drive' && isFileDragEvent(e)) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          if (!draggingOver) setDraggingOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (mode !== 'drive') return;
+        e.preventDefault();
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) {
+          setDraggingOver(false);
+        }
+      }}
       onDrop={handleDrop}
     >
+      {draggingOver && mode === 'drive' && (
+        <div className="pointer-events-none absolute inset-3 z-40 rounded-[8px] border-2 border-dashed border-[#4A90E2] bg-[#141414]/85 backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center">
+          <div className="w-12 h-12 rounded-full bg-[#242424] border border-[#383838] flex items-center justify-center mb-3 text-white">
+            <Upload size={22} />
+          </div>
+          <p className="text-[15px] font-semibold text-white">
+            Drop files to upload to {currentFolderName}
+          </p>
+          <p className="text-[12.5px] text-[#A3A3A3] mt-1">
+            Release to upload multiple files securely to your Cloud drive
+          </p>
+        </div>
+      )}
       <input
         ref={fileInputRef}
         type="file"

@@ -67,10 +67,14 @@ export function FileTypeIcon({
     case 'archive':
       return <FileArchive size={size} className="text-[#F5A623] shrink-0" />;
     case 'document':
-      if (lower.endsWith('.csv') || lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+      if (/\.(csv|tsv|xlsx?|ods)$/.test(lower)) {
         return <FileSpreadsheet size={size} className="text-[#22C55E] shrink-0" />;
       }
-      if (lower.endsWith('.json') || lower.endsWith('.md')) {
+      if (
+        /\.(jsonc?|md|markdown|xml|html?|css|scss|less|jsx?|mjs|cjs|tsx?|mts|cts|kts?|java|pyw?|sql|sh|bash|zsh|ya?ml|toml|ini|conf|env|log|go|rs|cpp?|hpp?|cs|swift|rb|php)$/.test(
+          lower
+        )
+      ) {
         return <FileCode2 size={size} className="text-[#A3A3A3] shrink-0" />;
       }
       return <FileText size={size} className="text-[#60A5FA] shrink-0" />;

@@ -4,6 +4,12 @@ import { formatBytes, formatCategoryLabel, formatDateTime } from '../lib/format'
 import { FileTypeIcon } from './FileIcon';
 import { PublicShareFileItem, PublicSharePayload } from '../types/cloud';
 import { cloudClient } from '../lib/cloudClient';
+import { isTextOrCodeFile } from '../lib/textCodePreview';
+import { isOfficeDocumentFile } from '../lib/officePreview';
+import { PdfViewer } from './previews/PdfViewer';
+import { AudioPlayer, VideoPlayer } from './previews/MediaPlayers';
+import { CodePreview } from './previews/CodePreview';
+import { OfficePreview } from './previews/OfficePreview';
 
 export function PublicShareView({
   token,
@@ -79,13 +85,18 @@ export function PublicShareView({
 
   const singleViewUrl = payload?.viewUrl || payload?.downloadUrl || null;
   const singleDownloadUrl = payload?.downloadUrl || payload?.viewUrl || null;
+  const canPreviewItem = (category?: string, name = '', mime = '') =>
+    category === 'image' ||
+    category === 'video' ||
+    category === 'audio' ||
+    category === 'pdf' ||
+    isOfficeDocumentFile(name, mime) ||
+    isTextOrCodeFile(name, mime);
+
   const canPreviewSingle =
     payload?.kind === 'file' &&
     Boolean(singleViewUrl) &&
-    (payload.category === 'image' ||
-      payload.category === 'video' ||
-      payload.category === 'audio' ||
-      payload.category === 'pdf');
+    canPreviewItem(payload.category, payload.name, payload.mimeType);
 
   return (
     <div className="min-h-[100dvh] bg-[#141414] text-[#F3F3F3] flex flex-col">
@@ -182,25 +193,43 @@ export function PublicShareView({
                   />
                 )}
                 {payload.category === 'video' && (
-                  <video
-                    src={singleViewUrl}
-                    controls
-                    playsInline
-                    className="w-full max-h-[420px]"
-                  />
+                  <VideoPlayer url={singleViewUrl} fileName={payload.name} />
                 )}
                 {payload.category === 'audio' && (
-                  <div className="w-full p-5">
-                    <audio src={singleViewUrl} controls className="w-full" />
+                  <div className="w-full p-5 flex justify-center">
+                    <AudioPlayer
+                      url={singleViewUrl}
+                      fileName={payload.name}
+                      mimeType={payload.mimeType}
+                      sizeBytes={payload.sizeBytes}
+                    />
                   </div>
                 )}
                 {payload.category === 'pdf' && (
-                  <iframe
-                    src={singleViewUrl}
-                    title={payload.name}
-                    className="w-full h-[420px] border-0 bg-white"
-                  />
+                  <PdfViewer url={singleViewUrl} fileName={payload.name} compact />
                 )}
+                {payload.category === 'document' &&
+                  isOfficeDocumentFile(payload.name, payload.mimeType) && (
+                    <OfficePreview
+                      url={singleViewUrl}
+                      fileName={payload.name}
+                      mimeType={payload.mimeType}
+                      compact
+                    />
+                  )}
+                {payload.category !== 'image' &&
+                  payload.category !== 'video' &&
+                  payload.category !== 'audio' &&
+                  payload.category !== 'pdf' &&
+                  !isOfficeDocumentFile(payload.name, payload.mimeType) &&
+                  isTextOrCodeFile(payload.name, payload.mimeType) && (
+                    <CodePreview
+                      url={singleViewUrl}
+                      fileName={payload.name}
+                      mimeType={payload.mimeType}
+                      compact
+                    />
+                  )}
               </div>
             )}
 
@@ -215,11 +244,7 @@ export function PublicShareView({
                     const itemDownload = f.downloadUrl || f.viewUrl || null;
                     const itemView = f.viewUrl || f.downloadUrl || null;
                     const canInlinePreview =
-                      Boolean(itemView) &&
-                      (f.category === 'image' ||
-                        f.category === 'video' ||
-                        f.category === 'audio' ||
-                        f.category === 'pdf');
+                      Boolean(itemView) && canPreviewItem(f.category, f.name, f.mime_type);
                     return (
                       <div
                         key={f.id}
@@ -312,29 +337,47 @@ export function PublicShareView({
                 />
               )}
               {previewItem.category === 'video' && (
-                <video
-                  src={previewItem.viewUrl || previewItem.downloadUrl || ''}
-                  controls
-                  autoPlay
-                  playsInline
-                  className="w-full max-h-[68dvh]"
+                <VideoPlayer
+                  url={previewItem.viewUrl || previewItem.downloadUrl || ''}
+                  fileName={previewItem.name}
                 />
               )}
               {previewItem.category === 'audio' && (
-                <audio
-                  src={previewItem.viewUrl || previewItem.downloadUrl || ''}
-                  controls
-                  autoPlay
-                  className="w-full"
+                <AudioPlayer
+                  url={previewItem.viewUrl || previewItem.downloadUrl || ''}
+                  fileName={previewItem.name}
+                  mimeType={previewItem.mime_type}
+                  sizeBytes={previewItem.size_bytes}
                 />
               )}
               {previewItem.category === 'pdf' && (
-                <iframe
-                  src={previewItem.viewUrl || previewItem.downloadUrl || ''}
-                  title={previewItem.name}
-                  className="w-full h-[68dvh] border-0 bg-white"
+                <PdfViewer
+                  url={previewItem.viewUrl || previewItem.downloadUrl || ''}
+                  fileName={previewItem.name}
+                  compact
                 />
               )}
+              {isOfficeDocumentFile(previewItem.name, previewItem.mime_type) && (
+                <OfficePreview
+                  url={previewItem.viewUrl || previewItem.downloadUrl || ''}
+                  fileName={previewItem.name}
+                  mimeType={previewItem.mime_type}
+                  compact
+                />
+              )}
+              {previewItem.category !== 'image' &&
+                previewItem.category !== 'video' &&
+                previewItem.category !== 'audio' &&
+                previewItem.category !== 'pdf' &&
+                !isOfficeDocumentFile(previewItem.name, previewItem.mime_type) &&
+                isTextOrCodeFile(previewItem.name, previewItem.mime_type) && (
+                  <CodePreview
+                    url={previewItem.viewUrl || previewItem.downloadUrl || ''}
+                    fileName={previewItem.name}
+                    mimeType={previewItem.mime_type}
+                    compact
+                  />
+                )}
             </div>
           </div>
         </div>

@@ -35,6 +35,14 @@ import {
 } from '../lib/trashUtils';
 import { FileTypeIcon } from './FileIcon';
 import { isHeicLikeFile, useResolvedImageUrl } from '../lib/heicPreview';
+import {
+  ensureExifMetadataForFile,
+  formatExposureTime,
+  getCachedExifMetadata,
+  isExifCandidateNameOrMime,
+  resolvePhotoCaptureDate,
+  subscribeExifCache,
+} from '../lib/exifMetadata';
 
 type TimelineGranularity = 'years' | 'months' | 'all';
 type MediaTypeFilter = 'all' | 'image' | 'video';
@@ -246,6 +254,9 @@ export function MediaView({
   const [infoOpen, setInfoOpen] = useState(false);
   const [hoveredScrubberKey, setHoveredScrubberKey] = useState<string | null>(null);
   const [mobileActionFile, setMobileActionFile] = useState<CloudFile | null>(null);
+  const [exifVersion, setExifVersion] = useState(0);
+
+  useEffect(() => subscribeExifCache(() => setExifVersion((v) => v + 1)), []);
 
   useEffect(() => {
     if (rememberPrefs) {
@@ -303,6 +314,35 @@ export function MediaView({
     return rootFolders;
   }, [activeFolders]);
 
+  useEffect(() => {
+    let cancelled = false;
+    const candidates = files
+      .filter((f) => !isFileEffectivelyTrashed(f, folderMap))
+      .filter((f) => f.category === 'image')
+      .filter((f) => isExifCandidateNameOrMime(getDisplayFileName(f), f.mimeType))
+      .filter((f) => !getCachedExifMetadata(f))
+      .slice(0, 60);
+
+    if (candidates.length === 0) return;
+
+    let cursor = 0;
+    const runWorker = async () => {
+      while (!cancelled) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= candidates.length) break;
+        await ensureExifMetadataForFile(candidates[idx], (f) => cloudClient.getFileObjectUrl(f));
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(3, candidates.length) }, () => runWorker());
+    void Promise.all(workers);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [files, folderMap]);
+
   const items = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const allowedFolderIds =
@@ -329,11 +369,13 @@ export function MediaView({
         } else if (sortKey === 'date_updated') {
           cmp = new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime();
         } else {
-          cmp = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+          const dateA = resolvePhotoCaptureDate(a).iso;
+          const dateB = resolvePhotoCaptureDate(b).iso;
+          cmp = new Date(dateA).getTime() - new Date(dateB).getTime();
         }
         return sortDesc ? -cmp : cmp;
       });
-  }, [files, folderMap, activeFolders, locationFilter, typeFilter, searchQuery, sortKey, sortDesc]);
+  }, [files, folderMap, activeFolders, locationFilter, typeFilter, searchQuery, sortKey, sortDesc, exifVersion]);
 
   useEffect(() => {
     const validIds = new Set(items.map((f) => f.id));
@@ -356,7 +398,8 @@ export function MediaView({
       { key: string; label: string; year: number; monthLabel: string; files: CloudFile[] }
     >();
     for (const file of items) {
-      const iso = sortKey === 'date_updated' ? file.updatedAt : file.createdAt;
+      const iso =
+        sortKey === 'date_updated' ? file.updatedAt : resolvePhotoCaptureDate(file).iso;
       const meta = getGroupMeta(iso, granularity);
       const existing = map.get(meta.key);
       if (existing) {
@@ -366,7 +409,7 @@ export function MediaView({
       }
     }
     return Array.from(map.values());
-  }, [items, granularity, sortKey]);
+  }, [items, granularity, sortKey, exifVersion]);
 
   const scrubberMarkers = useMemo(() => {
     const seenYears = new Set<number>();
@@ -1081,46 +1124,85 @@ export function MediaView({
               </button>
             </div>
 
-            {selectedFiles.length === 1 ? (
+            {selectedFiles.length === 1 ? (() => {
+              const singleFile = selectedFiles[0];
+              const capture = resolvePhotoCaptureDate(singleFile);
+              const exif = getCachedExifMetadata(singleFile);
+              const cameraLabel = [exif?.cameraMake, exif?.cameraModel].filter(Boolean).join(' ');
+              const exposure = formatExposureTime(exif?.exposureTime);
+              const shotParts = [
+                exif?.fNumber ? `f/${exif.fNumber}` : null,
+                exposure,
+                exif?.iso ? `ISO ${exif.iso}` : null,
+                exif?.focalLength ? `${Math.round(exif.focalLength)}mm` : null,
+              ].filter(Boolean);
+              return (
               <div className="space-y-4">
                 <div className="aspect-square w-full rounded-[4px] overflow-hidden bg-[#111111] border border-[#2A2A2A]">
-                  <MediaThumbnail file={selectedFiles[0]} />
+                  <MediaThumbnail file={singleFile} />
                 </div>
                 <p className="text-[13.5px] font-semibold text-white break-all">
-                  {getDisplayFileName(selectedFiles[0])}
+                  {getDisplayFileName(singleFile)}
                 </p>
                 <dl className="space-y-2.5 text-[12.5px]">
                   <div className="flex justify-between gap-3">
                     <dt className="text-[#8E8E8E]">Type</dt>
-                    <dd className="text-[#E5E5E5]">{formatCategoryLabel(selectedFiles[0].category)}</dd>
+                    <dd className="text-[#E5E5E5]">{formatCategoryLabel(singleFile.category)}</dd>
                   </div>
                   <div className="flex justify-between gap-3">
                     <dt className="text-[#8E8E8E]">Size</dt>
                     <dd className="text-[#E5E5E5] tabular-nums">
-                      {formatBytes(selectedFiles[0].sizeBytes)}
+                      {formatBytes(singleFile.sizeBytes)}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-3">
-                    <dt className="text-[#8E8E8E]">Date taken</dt>
+                    <dt className="text-[#8E8E8E]">
+                      {capture.source === 'exif' ? 'Date taken (EXIF)' : 'Date taken'}
+                    </dt>
                     <dd className="text-[#E5E5E5] tabular-nums text-right">
-                      {formatDateTime(selectedFiles[0].createdAt)}
+                      {formatDateTime(capture.iso)}
                     </dd>
                   </div>
+                  {exif?.width && exif?.height && (
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-[#8E8E8E]">Dimensions</dt>
+                      <dd className="text-[#E5E5E5] tabular-nums text-right">
+                        {exif.width} × {exif.height}
+                      </dd>
+                    </div>
+                  )}
+                  {cameraLabel && (
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-[#8E8E8E]">Camera</dt>
+                      <dd className="text-[#E5E5E5] text-right truncate max-w-[155px]">
+                        {cameraLabel}
+                      </dd>
+                    </div>
+                  )}
+                  {shotParts.length > 0 && (
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-[#8E8E8E]">Settings</dt>
+                      <dd className="text-[#E5E5E5] text-right tabular-nums">
+                        {shotParts.join(' · ')}
+                      </dd>
+                    </div>
+                  )}
                   <div className="flex justify-between gap-3">
                     <dt className="text-[#8E8E8E]">Last modified</dt>
                     <dd className="text-[#E5E5E5] tabular-nums text-right">
-                      {formatDateTime(selectedFiles[0].updatedAt)}
+                      {formatDateTime(singleFile.updatedAt)}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-3">
                     <dt className="text-[#8E8E8E] shrink-0">Location</dt>
                     <dd className="text-[#E5E5E5] text-right break-words">
-                      {getFolderLocationLabel(selectedFiles[0].folderId)}
+                      {getFolderLocationLabel(singleFile.folderId)}
                     </dd>
                   </div>
                 </dl>
               </div>
-            ) : (
+              );
+            })() : (
               <dl className="space-y-3 text-[12.5px]">
                 <div className="flex justify-between gap-3">
                   <dt className="text-[#8E8E8E]">Items selected</dt>
@@ -1148,11 +1230,10 @@ export function MediaView({
                   <dt className="text-[#8E8E8E]">Earliest</dt>
                   <dd className="text-[#E5E5E5] tabular-nums text-right">
                     {formatDateTime(
-                      selectedFiles.reduce(
-                        (min, f) =>
-                          new Date(f.createdAt).getTime() < new Date(min).getTime() ? f.createdAt : min,
-                        selectedFiles[0].createdAt
-                      )
+                      selectedFiles.reduce((min, f) => {
+                        const d = resolvePhotoCaptureDate(f).iso;
+                        return new Date(d).getTime() < new Date(min).getTime() ? d : min;
+                      }, resolvePhotoCaptureDate(selectedFiles[0]).iso)
                     )}
                   </dd>
                 </div>
@@ -1160,11 +1241,10 @@ export function MediaView({
                   <dt className="text-[#8E8E8E]">Latest</dt>
                   <dd className="text-[#E5E5E5] tabular-nums text-right">
                     {formatDateTime(
-                      selectedFiles.reduce(
-                        (max, f) =>
-                          new Date(f.createdAt).getTime() > new Date(max).getTime() ? f.createdAt : max,
-                        selectedFiles[0].createdAt
-                      )
+                      selectedFiles.reduce((max, f) => {
+                        const d = resolvePhotoCaptureDate(f).iso;
+                        return new Date(d).getTime() > new Date(max).getTime() ? d : max;
+                      }, resolvePhotoCaptureDate(selectedFiles[0]).iso)
                     )}
                   </dd>
                 </div>
@@ -1250,9 +1330,13 @@ export function MediaView({
                   </dd>
                 </div>
                 <div className="flex justify-between gap-3">
-                  <dt className="text-[#8E8E8E]">Date taken</dt>
+                  <dt className="text-[#8E8E8E]">
+                    {resolvePhotoCaptureDate(selectedFiles[0]).source === 'exif'
+                      ? 'Date taken (EXIF)'
+                      : 'Date taken'}
+                  </dt>
                   <dd className="text-[#E5E5E5] tabular-nums text-right">
-                    {formatDateTime(selectedFiles[0].createdAt)}
+                    {formatDateTime(resolvePhotoCaptureDate(selectedFiles[0]).iso)}
                   </dd>
                 </div>
                 <div className="flex justify-between gap-3">

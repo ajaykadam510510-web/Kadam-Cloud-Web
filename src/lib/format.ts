@@ -73,32 +73,60 @@ export function formatCategoryLabel(category: FileCategory | 'folder'): string {
   }
 }
 
+export function formatMediaDuration(seconds: number | null | undefined): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) {
+    return '0:00';
+  }
+  const whole = Math.floor(seconds);
+  const hrs = Math.floor(whole / 3600);
+  const mins = Math.floor((whole % 3600) / 60);
+  const secs = whole % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
 export function detectFileCategory(mimeType: string, name: string): FileCategory {
   const lower = name.toLowerCase();
   const mime = (mimeType || '').toLowerCase();
   if (
-    mime.startsWith('image/') ||
-    /\.(png|jpe?g|gif|webp|svg|bmp|heic|heif|avif)$/.test(lower)
+    (mime.startsWith('image/') && !mime.includes('svg')) ||
+    /\.(png|jpe?g|gif|webp|bmp|heic|heif|avif)$/.test(lower)
   ) {
     return 'image';
   }
-  if (mimeType.startsWith('video/') || /\.(mp4|webm|mov|mkv|avi)$/.test(lower)) {
+  if (lower.endsWith('.svg') || mime === 'image/svg+xml') {
+    // Treat standalone SVG files cleanly: render as code/text preview safely without executing inline SVG scripts
+    return 'image';
+  }
+  if (mime.startsWith('video/') || /\.(mp4|webm|mov|mkv|avi|m4v)$/.test(lower)) {
     return 'video';
   }
-  if (mimeType.startsWith('audio/') || /\.(mp3|wav|ogg|flac|aac|m4a)$/.test(lower)) {
+  if (mime.startsWith('audio/') || /\.(mp3|wav|ogg|flac|aac|m4a|opus|weba)$/.test(lower)) {
     return 'audio';
   }
-  if (mimeType === 'application/pdf' || lower.endsWith('.pdf')) {
+  if (mime === 'application/pdf' || lower.endsWith('.pdf')) {
     return 'pdf';
   }
   if (
-    /\.(docx?|xlsx?|pptx?|txt|md|csv|json|rtf)$/.test(lower) ||
-    mimeType.includes('document') ||
-    mimeType.startsWith('text/')
+    /\.(docx?|xlsx?|pptx?|odt|ods|odp|txt|md|markdown|csv|tsv|json|jsonc|xml|html?|css|scss|less|js|mjs|cjs|ts|tsx|jsx|kt|kts|java|py|rb|php|go|rs|c|cpp|h|hpp|cs|swift|sql|sh|bash|zsh|yaml|yml|toml|ini|conf|env|log|rtf)$/.test(
+      lower
+    ) ||
+    mime.includes('document') ||
+    mime.includes('spreadsheet') ||
+    mime.includes('presentation') ||
+    mime.includes('wordprocessingml') ||
+    mime.includes('spreadsheetml') ||
+    mime.includes('presentationml') ||
+    mime.startsWith('text/') ||
+    mime === 'application/json' ||
+    mime === 'application/xml' ||
+    mime === 'application/javascript'
   ) {
     return 'document';
   }
-  if (/\.(zip|rar|7z|tar|gz)$/.test(lower)) {
+  if (/\.(zip|rar|7z|tar|gz|bz2|xz)$/.test(lower)) {
     return 'archive';
   }
   return 'other';
