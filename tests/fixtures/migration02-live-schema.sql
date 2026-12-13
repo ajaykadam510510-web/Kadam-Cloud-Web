@@ -52,6 +52,7 @@ CREATE TABLE public.albums (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   name text NOT NULL DEFAULT 'Album',
+  cover_file_id uuid REFERENCES public.files(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE public.album_items (
