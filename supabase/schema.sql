@@ -60,8 +60,8 @@ create policy "Profiles: insert own"
     and (
       avatar_path is null
       or (
-        position('..' in avatar_path) = 0
-        and not (avatar_path ~* '%2e%2e')
+        not (avatar_path ~* '(^|/)(\.|%2e){1,2}(/|$)')
+        and not (avatar_path ~* '%2f|%5c')
         and left(avatar_path, 1) <> '/'
         and position(chr(92) in avatar_path) = 0
         and avatar_path like (auth.uid()::text || '/avatars/%')
@@ -79,8 +79,8 @@ create policy "Profiles: update own"
     and (
       avatar_path is null
       or (
-        position('..' in avatar_path) = 0
-        and not (avatar_path ~* '%2e%2e')
+        not (avatar_path ~* '(^|/)(\.|%2e){1,2}(/|$)')
+        and not (avatar_path ~* '%2f|%5c')
         and left(avatar_path, 1) <> '/'
         and position(chr(92) in avatar_path) = 0
         and avatar_path like (auth.uid()::text || '/avatars/%')
@@ -145,6 +145,32 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
+
+create or replace function public.sync_profile_email_from_auth_user()
+returns trigger
+language plpgsql
+security definer set search_path = public
+as $$
+begin
+  if new.email is not null then
+    update public.profiles
+    set email = new.email,
+        updated_at = now()
+    where id = new.id
+      and email is distinct from new.email;
+  end if;
+  return new;
+end;
+$$;
+
+do $$
+begin
+  execute 'drop trigger if exists on_auth_user_email_updated on auth.users';
+  execute 'create trigger on_auth_user_email_updated after insert or update of email on auth.users for each row execute procedure public.sync_profile_email_from_auth_user()';
+exception
+  when insufficient_privilege then
+    raise notice 'Skipped auth.users email sync trigger due to insufficient_privilege; server /api/auth/session handles email sync.';
+end $$;
 
 -- 2. Folders
 create table if not exists public.folders (
@@ -255,8 +281,8 @@ create policy "Files: insert own"
   to authenticated
   with check (
     auth.uid() = user_id
-    and position('..' in files.storage_path) = 0
-    and not (files.storage_path ~* '%2e%2e')
+    and not (files.storage_path ~* '(^|/)(\.|%2e){1,2}(/|$)')
+    and not (files.storage_path ~* '%2f|%5c')
     and left(files.storage_path, 1) <> '/'
     and position(chr(92) in files.storage_path) = 0
     and split_part(regexp_replace(files.storage_path, '^kadam-cloud-files/', ''), '/', 1) = auth.uid()::text
@@ -279,8 +305,8 @@ create policy "Files: update own"
   using (auth.uid() = user_id)
   with check (
     auth.uid() = user_id
-    and position('..' in files.storage_path) = 0
-    and not (files.storage_path ~* '%2e%2e')
+    and not (files.storage_path ~* '(^|/)(\.|%2e){1,2}(/|$)')
+    and not (files.storage_path ~* '%2f|%5c')
     and left(files.storage_path, 1) <> '/'
     and position(chr(92) in files.storage_path) = 0
     and split_part(regexp_replace(files.storage_path, '^kadam-cloud-files/', ''), '/', 1) = auth.uid()::text
@@ -331,6 +357,18 @@ revoke all on table public.shared_links from public, anon;
 grant select, insert, delete on table public.shared_links to authenticated;
 grant update (is_public, expires_at, token_hash) on table public.shared_links to authenticated;
 
+create table if not exists public.shared_link_secrets (
+  link_id uuid primary key references public.shared_links(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  token_ciphertext text not null,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_shared_link_secrets_user on public.shared_link_secrets(user_id);
+alter table public.shared_link_secrets enable row level security;
+revoke all on table public.shared_link_secrets from public, anon, authenticated;
+grant all on table public.shared_link_secrets to service_role;
+
 create or replace function public.protect_shared_link_columns()
 returns trigger
 language plpgsql
@@ -346,6 +384,10 @@ begin
     end if;
     if new.view_count is distinct from old.view_count then
       raise exception 'Share link view_count cannot be modified by clients.' using errcode = '42501';
+    end if;
+    if (to_jsonb(new)->>'token') is distinct from (to_jsonb(old)->>'token')
+       or (to_jsonb(new)->>'share_token') is distinct from (to_jsonb(old)->>'share_token') then
+      raise exception 'Legacy share link token column cannot be modified by clients.' using errcode = '42501';
     end if;
   end if;
   return new;
@@ -509,6 +551,7 @@ create table if not exists public.album_items (
   unique(album_id, file_id)
 );
 
+create index if not exists idx_album_items_order on public.album_items(album_id, position, created_at);
 alter table public.album_items enable row level security;
 revoke all on table public.album_items from public, anon;
 grant select, insert, update, delete on table public.album_items to authenticated;
@@ -582,6 +625,7 @@ create table if not exists public.playlist_items (
   unique(playlist_id, file_id)
 );
 
+create index if not exists idx_playlist_items_order on public.playlist_items(playlist_id, position, created_at);
 alter table public.playlist_items enable row level security;
 revoke all on table public.playlist_items from public, anon;
 grant select, insert, update, delete on table public.playlist_items to authenticated;
@@ -614,70 +658,7 @@ create policy "Playlist items: update own" on public.playlist_items for update
 drop policy if exists "Playlist items: delete own" on public.playlist_items;
 create policy "Playlist items: delete own" on public.playlist_items for delete to authenticated using (auth.uid() = user_id);
 
--- 7. User Contacts
-create table if not exists public.user_contacts (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  name text not null default '',
-  email text not null default '',
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-
-create index if not exists idx_user_contacts_user on public.user_contacts(user_id, created_at desc);
-alter table public.user_contacts enable row level security;
-revoke all on table public.user_contacts from public, anon;
-grant select, insert, update, delete on table public.user_contacts to authenticated;
-
-drop trigger if exists trg_user_contacts_immutable_user on public.user_contacts;
-create trigger trg_user_contacts_immutable_user
-  before update on public.user_contacts
-  for each row execute procedure public.enforce_immutable_user_id();
-
-drop policy if exists "User contacts: select own" on public.user_contacts;
-create policy "User contacts: select own" on public.user_contacts for select to authenticated using (auth.uid() = user_id);
-
-drop policy if exists "User contacts: insert own" on public.user_contacts;
-create policy "User contacts: insert own" on public.user_contacts for insert to authenticated with check (auth.uid() = user_id);
-
-drop policy if exists "User contacts: update own" on public.user_contacts;
-create policy "User contacts: update own" on public.user_contacts for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
-
-drop policy if exists "User contacts: delete own" on public.user_contacts;
-create policy "User contacts: delete own" on public.user_contacts for delete to authenticated using (auth.uid() = user_id);
-
--- 8. User Notes
-create table if not exists public.user_notes (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  text text not null default '',
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-
-create index if not exists idx_user_notes_user on public.user_notes(user_id, created_at desc);
-alter table public.user_notes enable row level security;
-revoke all on table public.user_notes from public, anon;
-grant select, insert, update, delete on table public.user_notes to authenticated;
-
-drop trigger if exists trg_user_notes_immutable_user on public.user_notes;
-create trigger trg_user_notes_immutable_user
-  before update on public.user_notes
-  for each row execute procedure public.enforce_immutable_user_id();
-
-drop policy if exists "User notes: select own" on public.user_notes;
-create policy "User notes: select own" on public.user_notes for select to authenticated using (auth.uid() = user_id);
-
-drop policy if exists "User notes: insert own" on public.user_notes;
-create policy "User notes: insert own" on public.user_notes for insert to authenticated with check (auth.uid() = user_id);
-
-drop policy if exists "User notes: update own" on public.user_notes;
-create policy "User notes: update own" on public.user_notes for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
-
-drop policy if exists "User notes: delete own" on public.user_notes;
-create policy "User notes: delete own" on public.user_notes for delete to authenticated using (auth.uid() = user_id);
-
--- 9. User Devices
+-- 7. User Devices
 create table if not exists public.user_devices (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -755,7 +736,7 @@ create policy "User devices: update own"
 drop policy if exists "User devices: delete own" on public.user_devices;
 create policy "User devices: delete own" on public.user_devices for delete to authenticated using (auth.uid() = user_id);
 
--- 10. Persistent Device Pairing Challenges (replaces in-memory Map; stores token_hash only)
+-- 8. Persistent Device Pairing Challenges (replaces in-memory Map; stores token_hash only)
 create table if not exists public.device_pairing_challenges (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -970,8 +951,8 @@ begin
         and auth.uid() is not null
         and auth.uid()::text = (storage.foldername(name))[1]
         %s
-        and position('..' in name) = 0
-        and not (name ~* '%%2e%%2e')
+        and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+        and not (name ~* '%%2f|%%5c')
         and left(name, 1) <> '/'
         and position(chr(92) in name) = 0
       )
@@ -987,8 +968,8 @@ begin
         and auth.uid() is not null
         and auth.uid()::text = (storage.foldername(name))[1]
         %s
-        and position('..' in name) = 0
-        and not (name ~* '%%2e%%2e')
+        and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+        and not (name ~* '%%2f|%%5c')
         and left(name, 1) <> '/'
         and position(chr(92) in name) = 0
         and nullif(split_part(name, '/', 2), '') is not null
@@ -1005,8 +986,8 @@ begin
         and auth.uid() is not null
         and auth.uid()::text = (storage.foldername(name))[1]
         %s
-        and position('..' in name) = 0
-        and not (name ~* '%%2e%%2e')
+        and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+        and not (name ~* '%%2f|%%5c')
         and left(name, 1) <> '/'
         and position(chr(92) in name) = 0
       )
@@ -1015,8 +996,8 @@ begin
         and auth.uid() is not null
         and auth.uid()::text = (storage.foldername(name))[1]
         %s
-        and position('..' in name) = 0
-        and not (name ~* '%%2e%%2e')
+        and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+        and not (name ~* '%%2f|%%5c')
         and left(name, 1) <> '/'
         and position(chr(92) in name) = 0
         and nullif(split_part(name, '/', 2), '') is not null
@@ -1033,10 +1014,72 @@ begin
         and auth.uid() is not null
         and auth.uid()::text = (storage.foldername(name))[1]
         %s
-        and position('..' in name) = 0
-        and not (name ~* '%%2e%%2e')
+        and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+        and not (name ~* '%%2f|%%5c')
         and left(name, 1) <> '/'
         and position(chr(92) in name) = 0
       )
   $p$, v_owner_using);
+
+  execute 'drop policy if exists "Storage: restrict kadam-cloud-files access" on storage.objects';
+  execute format($p$
+    create policy "Storage: restrict kadam-cloud-files access"
+      on storage.objects as restrictive
+      for all
+      to public
+      using (
+        bucket_id <> 'kadam-cloud-files'
+        or (
+          auth.uid() is not null
+          and auth.uid()::text = (storage.foldername(name))[1]
+          %s
+          and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+          and not (name ~* '%%2f|%%5c')
+          and left(name, 1) <> '/'
+          and position(chr(92) in name) = 0
+        )
+      )
+      with check (
+        bucket_id <> 'kadam-cloud-files'
+        or (
+          auth.uid() is not null
+          and auth.uid()::text = (storage.foldername(name))[1]
+          %s
+          and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+          and not (name ~* '%%2f|%%5c')
+          and left(name, 1) <> '/'
+          and position(chr(92) in name) = 0
+          and nullif(split_part(name, '/', 2), '') is not null
+        )
+      )
+  $p$, v_owner_using, v_owner_using);
+
+  execute 'drop policy if exists "Storage: restrict kadam-cloud-files update ownership" on storage.objects';
+  execute format($p$
+    create policy "Storage: restrict kadam-cloud-files update ownership"
+      on storage.objects as restrictive
+      for update
+      to public
+      using (
+        bucket_id <> 'kadam-cloud-files'
+        or (
+          auth.uid() is not null
+          and auth.uid()::text = (storage.foldername(name))[1]
+          %s
+        )
+      )
+      with check (
+        bucket_id <> 'kadam-cloud-files'
+        or (
+          auth.uid() is not null
+          and auth.uid()::text = (storage.foldername(name))[1]
+          %s
+          and not (name ~* '(^|/)(\.|%%2e){1,2}(/|$)')
+          and not (name ~* '%%2f|%%5c')
+          and left(name, 1) <> '/'
+          and position(chr(92) in name) = 0
+          and nullif(split_part(name, '/', 2), '') is not null
+        )
+      )
+  $p$, v_owner_using, v_owner_check);
 end $$;

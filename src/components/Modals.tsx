@@ -214,6 +214,7 @@ export function ShareModal({
   publicAppUrl,
   onTogglePublic,
   onRevokeShare,
+  onRotateToken,
   onOpenShare,
   onClose,
 }: {
@@ -223,6 +224,7 @@ export function ShareModal({
   publicAppUrl?: string | null;
   onTogglePublic?: (share: SharedLink) => Promise<void>;
   onRevokeShare?: (id: string) => Promise<void>;
+  onRotateToken?: (share: SharedLink) => Promise<string | void>;
   onOpenShare?: (token: string) => void;
   onClose: () => void;
 }) {
@@ -232,16 +234,21 @@ export function ShareModal({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [confirmRotateOpen, setConfirmRotateOpen] = useState(false);
+  const [rotatingToken, setRotatingToken] = useState(false);
   const [createdToast, setCreatedToast] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const {
     url: shareUrl,
+    hasToken,
     isDirectSignedFallback,
     isPrivatePreviewOnly,
   } = share
     ? getPublicShareUrl(share, publicAppUrl)
-    : { url: '', isDirectSignedFallback: false, isPrivatePreviewOnly: false };
+    : { url: '', hasToken: false, isDirectSignedFallback: false, isPrivatePreviewOnly: false };
+
+  const hasShareTarget = Boolean(shareUrl);
 
   useEffect(() => {
     if (!share) {
@@ -250,9 +257,12 @@ export function ShareModal({
       setQrDataUrl('');
       setSettingsOpen(false);
       setSettingsError(null);
+      setConfirmRotateOpen(false);
+      setRotatingToken(false);
       setCreatedToast(false);
       return;
     }
+    setConfirmRotateOpen(false);
     setCreatedToast(true);
     const timer = window.setTimeout(() => setCreatedToast(false), 2600);
     return () => window.clearTimeout(timer);
@@ -295,6 +305,7 @@ export function ShareModal({
   const isFolder = itemType === 'folder' || Boolean(share.folderId && !share.fileId);
 
   const handleCopy = async () => {
+    if (!hasShareTarget) return;
     const ok = await copyTextToClipboard(shareUrl);
     if (ok) {
       setCopied(true);
@@ -329,6 +340,20 @@ export function ShareModal({
       setSettingsError(err instanceof Error ? err.message : 'Unable to revoke link');
     } finally {
       setSettingsBusy(false);
+    }
+  };
+
+  const handleRotateConfirm = async () => {
+    if (!onRotateToken) return;
+    setRotatingToken(true);
+    setSettingsError(null);
+    try {
+      await onRotateToken(share);
+      setConfirmRotateOpen(false);
+    } catch (err) {
+      setSettingsError(err instanceof Error ? err.message : 'Unable to generate replacement link');
+    } finally {
+      setRotatingToken(false);
     }
   };
 
@@ -382,25 +407,30 @@ export function ShareModal({
               type="text"
               readOnly
               value={shareUrl}
-              onClick={(e) => e.currentTarget.select()}
+              placeholder="Original link URL not cached on this device"
+              onClick={(e) => {
+                if (hasShareTarget) e.currentTarget.select();
+              }}
               aria-label="Share link URL"
-              className="flex-1 min-w-0 bg-transparent text-[13px] text-[#E5E5E5] outline-none truncate"
+              className="flex-1 min-w-0 bg-transparent text-[13px] text-[#E5E5E5] placeholder:text-[#737373] outline-none truncate"
             />
             <button
               type="button"
+              disabled={!hasShareTarget}
               onClick={handleCopy}
-              title="Copy link"
+              title={hasShareTarget ? 'Copy link' : 'Share link URL unavailable'}
               aria-label="Copy share link"
-              className="p-1.5 rounded-[4px] text-[#B3B3B3] hover:text-white hover:bg-[#262626] transition-colors shrink-0"
+              className="p-1.5 rounded-[4px] text-[#B3B3B3] hover:text-white hover:bg-[#262626] disabled:opacity-40 disabled:pointer-events-none transition-colors shrink-0"
             >
               {copied ? <Check size={16} className="text-[#22C55E]" /> : <Copy size={16} />}
             </button>
             <button
               type="button"
+              disabled={!hasShareTarget}
               onClick={() => setQrOpen((v) => !v)}
-              title="Show QR code"
+              title={hasShareTarget ? 'Show QR code' : 'Share link URL unavailable'}
               aria-label="Toggle QR code"
-              className={`p-1.5 rounded-[4px] transition-colors shrink-0 ${
+              className={`p-1.5 rounded-[4px] disabled:opacity-40 disabled:pointer-events-none transition-colors shrink-0 ${
                 qrOpen
                   ? 'text-white bg-[#2B2B2B]'
                   : 'text-[#B3B3B3] hover:text-white hover:bg-[#262626]'
@@ -436,7 +466,45 @@ export function ShareModal({
           </div>
         </div>
 
-        {qrOpen && (
+        {!hasShareTarget && (
+          <div className="mt-3 p-3.5 rounded-[8px] bg-[#161616] border border-[#2B2B2B] space-y-2.5">
+            <p className="text-[12.5px] text-[#D4D4D4] leading-relaxed">
+              This share link is still active for existing recipients, so its token was preserved and never changed automatically. To get a new copyable URL, generate a replacement link (which invalidates the previous URL).
+            </p>
+            {onRotateToken && (
+              confirmRotateOpen ? (
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={rotatingToken}
+                    onClick={() => setConfirmRotateOpen(false)}
+                    className="h-[32px] px-3 rounded-[4px] bg-[#282828] hover:bg-[#343434] text-white text-[12px] font-medium"
+                  >
+                    Keep existing
+                  </button>
+                  <button
+                    type="button"
+                    disabled={rotatingToken}
+                    onClick={handleRotateConfirm}
+                    className="h-[32px] px-3 rounded-[4px] bg-[#F59E0B] hover:bg-[#D97706] disabled:opacity-50 text-[#141414] text-[12px] font-semibold"
+                  >
+                    {rotatingToken ? 'Generating...' : 'Confirm replacement'}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmRotateOpen(true)}
+                  className="h-[32px] px-3 rounded-[4px] bg-[#282828] hover:bg-[#343434] text-white text-[12px] font-medium"
+                >
+                  Generate replacement link
+                </button>
+              )
+            )}
+          </div>
+        )}
+
+        {qrOpen && hasShareTarget && (
           <div className="mt-3 p-3.5 rounded-[8px] bg-[#161616] border border-[#2B2B2B] flex items-center gap-4">
             {qrDataUrl ? (
               <img
@@ -524,24 +592,34 @@ export function ShareModal({
         )}
 
         <div className="mt-6 flex items-center justify-between gap-3">
-          <a
-            href={shareUrl}
-            onClick={(e) => {
-              if (onOpenShare) {
-                e.preventDefault();
-                onClose();
-                onOpenShare(share.token);
-              }
-            }}
-            className="text-[13px] font-medium text-[#D4D4D4] hover:text-white inline-flex items-center gap-1.5"
-          >
-            <span>Open link</span>
-            <ExternalLink size={13} />
-          </a>
+          {hasShareTarget ? (
+            <a
+              href={shareUrl}
+              target={hasToken ? undefined : '_blank'}
+              rel={hasToken ? undefined : 'noopener noreferrer'}
+              onClick={(e) => {
+                if (hasToken && onOpenShare) {
+                  e.preventDefault();
+                  onClose();
+                  onOpenShare(share.token);
+                }
+              }}
+              className="text-[13px] font-medium text-[#D4D4D4] hover:text-white inline-flex items-center gap-1.5"
+            >
+              <span>Open link</span>
+              <ExternalLink size={13} />
+            </a>
+          ) : (
+            <span className="text-[13px] font-medium text-[#6E6E6E] inline-flex items-center gap-1.5 cursor-not-allowed">
+              <span>Open link</span>
+              <ExternalLink size={13} />
+            </span>
+          )}
           <button
             type="button"
+            disabled={!hasShareTarget}
             onClick={handleCopy}
-            className="h-[40px] px-5 rounded-[6px] bg-white hover:bg-[#E5E5E5] text-[#141414] text-[14px] font-semibold inline-flex items-center justify-center gap-2 shrink-0"
+            className="h-[40px] px-5 rounded-[6px] bg-white hover:bg-[#E5E5E5] disabled:opacity-40 disabled:pointer-events-none text-[#141414] text-[14px] font-semibold inline-flex items-center justify-center gap-2 shrink-0"
           >
             {copied ? <Check size={15} /> : null}
             <span>{copied ? 'Copied!' : 'Copy link'}</span>

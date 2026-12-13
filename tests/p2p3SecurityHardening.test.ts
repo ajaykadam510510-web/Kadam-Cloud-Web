@@ -610,8 +610,8 @@ test('P2: SQL schema & migration 02 enforce Storage UPDATE WITH CHECK, privilege
     assert.match(sql, /confirm_device_pairing/i);
     assert.match(sql, /consume_rate_limit/i);
     assert.match(sql, /increment_share_view_count/i);
-    assert.match(sql, /create table if not exists public\.user_contacts/i);
-    assert.match(sql, /create table if not exists public\.user_notes/i);
+    assert.equal(/create table if not exists public\.user_contacts/i.test(sql), false);
+    assert.equal(/create table if not exists public\.user_notes/i.test(sql), false);
     assert.match(sql, /create table if not exists public\.user_devices/i);
     assert.match(sql, /create table if not exists public\.device_pairing_challenges/i);
     assert.match(sql, /create table if not exists public\.security_rate_limits/i);

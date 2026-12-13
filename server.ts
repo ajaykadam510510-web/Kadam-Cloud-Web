@@ -16,6 +16,12 @@ import {
   extractClientIp,
   SupabaseRateLimitStore,
 } from './src/lib/rateLimit.ts';
+import {
+  decryptShareTokenSecret,
+  deriveShareSecretCipherKey,
+  encryptShareTokenSecret,
+  hashShareSecretSha256,
+} from './src/lib/shareVault.ts';
 
 dotenv.config();
 
@@ -40,6 +46,9 @@ const SUPABASE_ANON_KEY = (
 ).trim();
 
 const SUPABASE_SERVICE_ROLE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+const SHARE_SECRET_CIPHER_KEY = deriveShareSecretCipherKey(
+  process.env.SHARE_TOKEN_ENCRYPTION_KEY || SUPABASE_SERVICE_ROLE_KEY
+);
 
 function getJwtRole(token: string): string | null {
   try {
@@ -299,6 +308,14 @@ const planMutationLimiter = createRateLimiter({
   keyGenerator: (req) => (req as AuthedRequest).authUser?.id || extractClientIp(req),
 });
 
+const shareSecretLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 60,
+  keyPrefix: 'share-secret',
+  store: rateLimitStore,
+  keyGenerator: (req) => (req as AuthedRequest).authUser?.id || extractClientIp(req),
+});
+
 const avatarUploadJsonParser = express.json({ limit: '9mb' });
 const strictSmallJsonParser = express.json({ limit: '32kb' });
 
@@ -382,8 +399,16 @@ async function startServer() {
     });
   });
 
-  // Protected server-side session verification endpoint
-  app.get('/api/auth/session', requireSupabaseAuth, (req: AuthedRequest, res) => {
+  // Protected server-side session verification endpoint (also syncs verified auth email to profiles via service_role)
+  app.get('/api/auth/session', requireSupabaseAuth, async (req: AuthedRequest, res) => {
+    if (supabaseAdmin && req.authUser?.id && req.authUser.email) {
+      await supabaseAdmin
+        .from('profiles')
+        .update({ email: req.authUser.email, updated_at: new Date().toISOString() })
+        .eq('id', req.authUser.id)
+        .neq('email', req.authUser.email)
+        .then(() => {}, () => {});
+    }
     res.json({
       authenticated: true,
       user: req.authUser,
@@ -645,6 +670,166 @@ async function startServer() {
 
     return res.json(outcome.payload);
   });
+
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  // Store owner's share link secret encrypted at rest (AES-256-GCM) so owners never lose active URLs after reload
+  app.post(
+    '/api/share-links/:id/secret',
+    requireSupabaseAuth,
+    shareSecretLimiter,
+    async (req: AuthedRequest, res) => {
+      const uid = req.authUser?.id || '';
+      const linkId = String(req.params.id || '').trim();
+      const rawToken =
+        req.body && typeof req.body === 'object' ? (req.body as { token?: unknown }).token : undefined;
+      const token = typeof rawToken === 'string' ? rawToken.trim() : '';
+
+      if (!UUID_RE.test(linkId)) {
+        return res.status(400).json({ error: 'Invalid share link identifier.' });
+      }
+      if (!token || token.length > 256 || /[\s\0]/.test(token)) {
+        return res.status(400).json({ error: 'Invalid share link token.' });
+      }
+      if (!supabaseAdmin || !SHARE_SECRET_CIPHER_KEY) {
+        return res.status(503).json({
+          error: 'Encrypted share link vault is unavailable on the server.',
+        });
+      }
+
+      const { data: linkRow, error: linkErr } = await supabaseAdmin
+        .from('shared_links')
+        .select('id, user_id, token_hash')
+        .eq('id', linkId)
+        .eq('user_id', uid)
+        .maybeSingle();
+
+      if (linkErr) {
+        return res.status(500).json({
+          error: sanitizeSupabaseError(linkErr, 'Unable to verify share link ownership.'),
+        });
+      }
+      if (!linkRow || String(linkRow.user_id || '') !== uid) {
+        return res.status(404).json({ error: 'Share link not found.' });
+      }
+      if (
+        typeof linkRow.token_hash !== 'string' ||
+        linkRow.token_hash !== hashShareSecretSha256(token)
+      ) {
+        return res.status(403).json({ error: 'Share token does not match stored hash.' });
+      }
+
+      const ciphertext = encryptShareTokenSecret(token, SHARE_SECRET_CIPHER_KEY);
+      const { error: upsertErr } = await supabaseAdmin
+        .from('shared_link_secrets')
+        .upsert(
+          {
+            link_id: linkId,
+            user_id: uid,
+            token_ciphertext: ciphertext,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'link_id' }
+        );
+
+      if (upsertErr) {
+        return res.status(500).json({
+          error: sanitizeSupabaseError(upsertErr, 'Unable to store encrypted share secret.'),
+        });
+      }
+
+      return res.json({ saved: true });
+    }
+  );
+
+  // Recover owner's active share link token without rotating or invalidating distributed URLs
+  app.get(
+    '/api/share-links/:id/token',
+    requireSupabaseAuth,
+    shareSecretLimiter,
+    async (req: AuthedRequest, res) => {
+      const uid = req.authUser?.id || '';
+      const linkId = String(req.params.id || '').trim();
+      if (!UUID_RE.test(linkId)) {
+        return res.status(400).json({ error: 'Invalid share link identifier.', recoverable: false });
+      }
+      if (!supabaseAdmin || !SHARE_SECRET_CIPHER_KEY) {
+        return res.status(503).json({
+          error: 'Encrypted share link vault is unavailable on the server.',
+          recoverable: false,
+        });
+      }
+
+      const { data: linkRow, error: linkErr } = await supabaseAdmin
+        .from('shared_links')
+        .select('*')
+        .eq('id', linkId)
+        .eq('user_id', uid)
+        .maybeSingle();
+
+      if (linkErr) {
+        return res.status(500).json({
+          error: sanitizeSupabaseError(linkErr, 'Unable to load share link.'),
+          recoverable: false,
+        });
+      }
+      if (!linkRow || String(linkRow.user_id || '') !== uid) {
+        return res.status(404).json({ error: 'Share link not found.', recoverable: false });
+      }
+
+      const expectedHash =
+        typeof linkRow.token_hash === 'string' && linkRow.token_hash.trim()
+          ? linkRow.token_hash.trim()
+          : '';
+
+      const { data: vaultRow } = await supabaseAdmin
+        .from('shared_link_secrets')
+        .select('token_ciphertext, user_id')
+        .eq('link_id', linkId)
+        .eq('user_id', uid)
+        .maybeSingle();
+
+      if (vaultRow && typeof vaultRow.token_ciphertext === 'string') {
+        const decrypted = decryptShareTokenSecret(
+          vaultRow.token_ciphertext,
+          SHARE_SECRET_CIPHER_KEY
+        );
+        if (decrypted && (!expectedHash || hashShareSecretSha256(decrypted) === expectedHash)) {
+          return res.json({ token: decrypted, recoverable: true });
+        }
+      }
+
+      const legacyCandidates = [linkRow.token, linkRow.share_token]
+        .map((v) => (typeof v === 'string' ? v.trim() : ''))
+        .filter(Boolean);
+      const legacyToken =
+        legacyCandidates.find(
+          (candidate) => !expectedHash || hashShareSecretSha256(candidate) === expectedHash
+        ) || '';
+      if (legacyToken) {
+        try {
+          const ciphertext = encryptShareTokenSecret(legacyToken, SHARE_SECRET_CIPHER_KEY);
+          await supabaseAdmin.from('shared_link_secrets').upsert(
+            {
+              link_id: linkId,
+              user_id: uid,
+              token_ciphertext: ciphertext,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'link_id' }
+          );
+        } catch {
+          // Best-effort sealing into vault
+        }
+        return res.json({ token: legacyToken, recoverable: true });
+      }
+
+      return res.status(404).json({
+        recoverable: false,
+        error: 'Share link token is not recoverable from the vault.',
+      });
+    }
+  );
 
   // Authenticated permanent account deletion (enforces recent auth iat + live password re-auth + confirmation)
   app.delete(

@@ -1,21 +1,23 @@
 -- =============================================================================
--- Kadam Cloud P2 & P3 Security Hardening Migration
--- Target Supabase Project Ref: ptwlvtjvmudisxauolzl
--- Storage Bucket: kadam-cloud-files
+-- [SUPERSEDED — DO NOT EXECUTE]
+-- Kadam Cloud P2 & P3 Security Hardening Migration (Legacy Draft)
 --
--- IMPORTANT — DO NOT RUN AUTOMATICALLY WITHOUT APPROVAL & BACKUP!
+-- STATUS: SUPERSEDED by:
+--   1. supabase/migrations/20261212_02_preflight_readonly_inspection.sql (read-only)
+--   2. supabase/migrations/20261212_02_comprehensive_security_hardening.sql (Migration 02)
 --
--- PRE-MIGRATION BACKUP PROCEDURE:
---   1. Create a manual backup/snapshot in Supabase Dashboard -> Database -> Backups
---      (or export before executing via pg_dump):
---        pg_dump --schema=public --schema=auth --format=custom \
---          -f kadam_cloud_pre_p2p3_backup.dump "$SUPABASE_DB_URL"
---   2. Export storage object metadata snapshot if needed:
---        psql "$SUPABASE_DB_URL" -c "\copy (select id, bucket_id, name, owner, owner_id, created_at from storage.objects where bucket_id = 'kadam-cloud-files') to 'storage_objects_backup.csv' csv header"
---   3. After applying this migration, verify row counts in public.user_contacts,
---      public.user_notes, public.user_devices, and public.profiles before scrubbing
---      legacy auth.users.raw_user_meta_data keys.
+-- WHY DO NOT EXECUTE THIS FILE:
+--   - Contains deprecated user_contacts / user_notes tables and backfills not
+--     used by the current application.
+--   - Superseded by Migration 02, which handles pg_policies cleanup, storage
+--     NULL owner / owner_id, shared_links.token + share_token compatibility,
+--     encrypted shared_link_secrets, and position ordering safely.
 -- =============================================================================
+
+do $$
+begin
+  raise exception '20261212_p2_p3_security_hardening.sql is SUPERSEDED by 20261212_02_comprehensive_security_hardening.sql. Run preflight + Migration 02 instead.';
+end $$;
 
 begin;
 

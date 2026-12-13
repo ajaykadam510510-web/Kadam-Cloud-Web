@@ -46,6 +46,7 @@ interface SharedFilesViewProps {
   publicAppUrl?: string | null;
   onTogglePublic: (share: SharedLink) => Promise<void>;
   onRevokeShare: (id: string) => Promise<void>;
+  onRotateShare?: (share: SharedLink) => Promise<string | void>;
   onShareFolder?: (folder: CloudFolder) => Promise<void>;
   onShareFile?: (file: CloudFile) => Promise<void>;
   onOpenShare?: (token: string) => void;
@@ -126,6 +127,7 @@ export function SharedFilesView({
   publicAppUrl,
   onTogglePublic,
   onRevokeShare,
+  onRotateShare,
   onShareFolder,
   onShareFile,
   onOpenShare,
@@ -144,6 +146,8 @@ export function SharedFilesView({
   const [mobileViewSortOpen, setMobileViewSortOpen] = useState(false);
   const [pendingMobileSortAsc, setPendingMobileSortAsc] = useState(true);
   const [mobileShareTarget, setMobileShareTarget] = useState<(typeof enriched)[number] | null>(null);
+  const [unrecoverableSharePrompt, setUnrecoverableSharePrompt] = useState<SharedLink | null>(null);
+  const [rotatingPromptId, setRotatingPromptId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -200,19 +204,25 @@ export function SharedFilesView({
     enriched.length > 0 && enriched.every((item) => selectedIds.has(item.share.id));
   const someSelected = selectedIds.size > 0 && !allSelected;
 
-  const resolveShareToken = async (share: SharedLink): Promise<SharedLink> => {
+  const resolveShareToken = async (share: SharedLink): Promise<SharedLink | null> => {
     if (share.token) return share;
-    const rotated = await cloudClient.rotateShareLinkToken(share.id);
-    return { ...share, token: rotated };
+    const recovered = await cloudClient.resolveExistingShareToken(share.id, share.userId);
+    if (!recovered) return null;
+    return { ...share, token: recovered };
   };
 
   const openShareItem = async (share: SharedLink) => {
     const resolved = await resolveShareToken(share);
+    if (!resolved || !resolved.token) {
+      setUnrecoverableSharePrompt(share);
+      return;
+    }
     onOpenShare?.(resolved.token);
   };
 
   const copyShareUrl = async (share: SharedLink, file?: CloudFile) => {
-    let effectiveShare = await resolveShareToken(share);
+    const resolved = await resolveShareToken(share);
+    let effectiveShare = resolved || share;
     const currentIsPrivate =
       !effectiveShare.signedUrl ||
       isPrivatePreviewOrigin(effectiveShare.signedUrl.replace(/^https?:\/\//i, '').split('/')[0]);
@@ -223,6 +233,10 @@ export function SharedFilesView({
       }
     }
     const { url } = getPublicShareUrl(effectiveShare, publicAppUrl);
+    if (!url) {
+      setUnrecoverableSharePrompt(share);
+      return;
+    }
     const ok = await copyTextToClipboard(url);
     if (ok) {
       setCopiedId(share.id);
@@ -453,11 +467,11 @@ export function SharedFilesView({
                 <span>{copiedId === mobileShareTarget.share.id ? 'Copied link' : 'Copy link'}</span>
               </button>
               <a
-                href={getPublicShareUrl(mobileShareTarget.share, publicAppUrl).url}
+                href={getPublicShareUrl(mobileShareTarget.share, publicAppUrl).url || undefined}
                 onClick={(e) => {
                   const target = mobileShareTarget.share;
                   setMobileShareTarget(null);
-                  if (onOpenShare) {
+                  if (onOpenShare || !getPublicShareUrl(target, publicAppUrl).url) {
                     e.preventDefault();
                     void openShareItem(target);
                   }
@@ -941,9 +955,9 @@ export function SharedFilesView({
 
                           <div className="flex items-center gap-1">
                             <a
-                              href={shareUrl}
+                              href={shareUrl || undefined}
                               onClick={(e) => {
-                                if (onOpenShare) {
+                                if (onOpenShare || !shareUrl) {
                                   e.preventDefault();
                                   void openShareItem(share);
                                 }
@@ -1048,9 +1062,9 @@ export function SharedFilesView({
                                 )}
                               </button>
                               <a
-                                href={shareUrl}
+                                href={shareUrl || undefined}
                                 onClick={(e) => {
-                                  if (onOpenShare) {
+                                  if (onOpenShare || !shareUrl) {
                                     e.preventDefault();
                                     void openShareItem(share);
                                   }
@@ -1092,6 +1106,61 @@ export function SharedFilesView({
           onShareFolder={onShareFolder}
           onShareFile={onShareFile}
         />
+      )}
+
+      {unrecoverableSharePrompt && (
+        <div
+          className="fixed inset-0 z-[75] bg-black/75 flex items-center justify-center p-4"
+          onClick={() => setUnrecoverableSharePrompt(null)}
+        >
+          <div
+            className="w-full max-w-[420px] bg-[#1F1F1F] border border-[#2E2E2E] rounded-[12px] p-5 shadow-2xl space-y-3.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-[16px] font-bold text-white">Original link URL not cached</h3>
+            <p className="text-[13px] text-[#C4C4C4] leading-relaxed">
+              This share link is still active for people who already have the URL, so Kadam Cloud never changes it automatically. If you need a new copyable link, generate a replacement below (the previous URL will stop working).
+            </p>
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setUnrecoverableSharePrompt(null)}
+                className="h-[36px] px-4 rounded-[6px] bg-[#2B2B2B] hover:bg-[#363636] text-white text-[13px] font-medium"
+              >
+                Keep existing link
+              </button>
+              {onRotateShare && (
+                <button
+                  type="button"
+                  disabled={rotatingPromptId === unrecoverableSharePrompt.id}
+                  onClick={async () => {
+                    const target = unrecoverableSharePrompt;
+                    setRotatingPromptId(target.id);
+                    try {
+                      const nextToken = await onRotateShare(target);
+                      setUnrecoverableSharePrompt(null);
+                      if (typeof nextToken === 'string' && nextToken) {
+                        const { url } = getPublicShareUrl({ ...target, token: nextToken }, publicAppUrl);
+                        if (url) {
+                          const ok = await copyTextToClipboard(url);
+                          if (ok) {
+                            setCopiedId(target.id);
+                            setTimeout(() => setCopiedId((prev) => (prev === target.id ? null : prev)), 2200);
+                          }
+                        }
+                      }
+                    } finally {
+                      setRotatingPromptId(null);
+                    }
+                  }}
+                  className="h-[36px] px-4 rounded-[6px] bg-[#F59E0B] hover:bg-[#D97706] disabled:opacity-50 text-[#141414] text-[13px] font-semibold"
+                >
+                  {rotatingPromptId === unrecoverableSharePrompt.id ? 'Generating...' : 'Generate new link'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {copiedId && (

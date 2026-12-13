@@ -13,6 +13,7 @@ export function getPublicShareUrl(
   publicAppUrl?: string | null
 ): {
   url: string;
+  hasToken: boolean;
   isDirectSignedFallback: boolean;
   isPrivatePreviewOnly: boolean;
 } {
@@ -25,7 +26,30 @@ export function getPublicShareUrl(
       ? configuredBase
       : currentOrigin;
 
-  const appShareUrl = `${targetBase}/?share=${encodeURIComponent(share.token)}`;
+  const cleanToken = (share.token || '').trim();
+  const directUrl = (share.signedUrl || '').trim();
+  const isExternalDirectUrl =
+    /^https?:\/\//i.test(directUrl) &&
+    !isPrivatePreviewOrigin(directUrl.replace(/^https?:\/\//i, '').split('/')[0]);
+
+  if (!cleanToken) {
+    if (isExternalDirectUrl) {
+      return {
+        url: directUrl,
+        hasToken: false,
+        isDirectSignedFallback: true,
+        isPrivatePreviewOnly: false,
+      };
+    }
+    return {
+      url: '',
+      hasToken: false,
+      isDirectSignedFallback: false,
+      isPrivatePreviewOnly: false,
+    };
+  }
+
+  const appShareUrl = `${targetBase}/?share=${encodeURIComponent(cleanToken)}`;
   const targetIsPrivatePreview = isPrivatePreviewOrigin(
     targetBase.replace(/^https?:\/\//i, '').split('/')[0]
   );
@@ -33,19 +57,16 @@ export function getPublicShareUrl(
   if (!targetIsPrivatePreview) {
     return {
       url: appShareUrl,
+      hasToken: true,
       isDirectSignedFallback: false,
       isPrivatePreviewOnly: false,
     };
   }
 
-  const directUrl = (share.signedUrl || '').trim();
-  const isExternalDirectUrl =
-    /^https?:\/\//i.test(directUrl) &&
-    !isPrivatePreviewOrigin(directUrl.replace(/^https?:\/\//i, '').split('/')[0]);
-
   if (isExternalDirectUrl) {
     return {
       url: directUrl,
+      hasToken: true,
       isDirectSignedFallback: true,
       isPrivatePreviewOnly: false,
     };
@@ -53,6 +74,7 @@ export function getPublicShareUrl(
 
   return {
     url: appShareUrl,
+    hasToken: true,
     isDirectSignedFallback: false,
     isPrivatePreviewOnly: true,
   };
