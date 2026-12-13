@@ -17,7 +17,7 @@
 --      column-level REVOKE/GRANT and BEFORE UPDATE triggers.
 --   4. Adds shared_links.token_hash (SHA-256), drops NOT NULL on legacy plaintext
 --      token / signed_url columns, backfills token_hash safely, and removes
---      plaintext token & long-lived signed_url secrets from shared_links.
+--      plaintext token secrets from shared_links while preserving legacy signed_url values.
 --   5. Creates persistent, atomic Supabase backing tables and RPCs for device
 --      pairing challenges (token_hash only) and rate limiting.
 --
@@ -630,6 +630,7 @@ declare
   v_has_signed_url_col boolean;
   v_dup record;
   v_dup_count integer := 0;
+  v_inconsistent_count integer := 0;
   v_dup_summary text := '';
 begin
   select exists (
@@ -712,6 +713,34 @@ begin
     raise notice 'Duplicate normalized share token conflict: hash_prefix=%, count=%, row_ids=%, user_ids=%',
       left(v_dup.norm_hash, 12), v_dup.row_count, v_dup.conflict_ids, v_dup.conflict_users;
   end loop;
+
+  -- Abort rather than silently choosing between disagreeing legacy token values.
+  if v_has_token_col and v_has_share_token_col then
+    execute $q$
+      select count(*) from public.shared_links
+      where token is not null and share_token is not null and trim(token) <> trim(share_token)
+    $q$ into v_inconsistent_count;
+  end if;
+  if v_has_token_col then
+    execute $q$
+      select count(*) from public.shared_links
+      where nullif(trim(token_hash), '') is not null
+        and nullif(trim(token), '') is not null
+        and token_hash <> encode(sha256(convert_to(trim(token), 'UTF8')), 'hex')
+    $q$ into v_inconsistent_count;
+  end if;
+  if v_has_share_token_col then
+    execute $q$
+      select count(*) from public.shared_links
+      where nullif(trim(token_hash), '') is not null
+        and nullif(trim(share_token), '') is not null
+        and token_hash <> encode(sha256(convert_to(trim(share_token), 'UTF8')), 'hex')
+    $q$ into v_inconsistent_count;
+  end if;
+  if v_inconsistent_count > 0 then
+    raise exception 'Migration 02 aborted: found % shared_links row(s) with inconsistent legacy token values and token_hash. No plaintext tokens were scrubbed.',
+      v_inconsistent_count;
+  end if;
 
   if v_dup_count > 0 then
     raise exception 'Migration 02 aborted before creating unique index: detected % duplicate normalized share token group(s) across token_hash/token/share_token. No rows were deleted or overwritten: %.',
@@ -1310,7 +1339,7 @@ commit;
 -- =============================================================================
 -- ROLLBACK & RECOVERY STRATEGY:
 --   1. Full recovery (recommended — restores prior policies, grants, triggers,
---      cleared legacy token/signed_url values, and table structures atomically):
+--      cleared legacy token values and table structures atomically):
 --      pg_restore --clean --if-exists -d "$SUPABASE_DB_URL" kadam_cloud_pre_hardening02_backup.dump
 --   2. Emergency trigger/function rollback (if rolling back only DB-side
 --      protections without full pg_restore):
@@ -1320,7 +1349,7 @@ commit;
 --      drop function if exists public.consume_rate_limit(text, integer, integer);
 --      drop function if exists public.increment_share_view_count(uuid);
 --   3. Note on legacy share tokens:
---      Because Section 6 clears plaintext token/signed_url only after hashing
+--      Because Section 6 clears plaintext token columns only after hashing
 --      into token_hash, legacy plaintext tokens can be recovered only from the
 --      Step 1 pg_dump backup (shared_links still resolves hashed tokens cleanly).
 -- =============================================================================
