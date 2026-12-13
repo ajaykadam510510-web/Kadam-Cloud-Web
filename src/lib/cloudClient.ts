@@ -678,8 +678,6 @@ export class CloudClient {
           id: verifiedUid,
           email: verifiedAuthEmail,
           full_name: fallbackName || (verifiedAuthEmail ? verifiedAuthEmail.split('@')[0] : '') || 'User',
-          plan_name: 'Free',
-          storage_limit_bytes: 21474836480,
         })
         .select('*')
         .maybeSingle();
@@ -1743,8 +1741,6 @@ export class CloudClient {
           id: ownerId,
           email: userEmail,
           full_name: userMetaName || userEmail.split('@')[0] || 'User',
-          plan_name: 'Free',
-          storage_limit_bytes: 21474836480,
           avatar_path: storagePath,
           updated_at: new Date().toISOString(),
         })
