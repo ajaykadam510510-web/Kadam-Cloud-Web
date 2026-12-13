@@ -185,6 +185,39 @@ create table if not exists public.user_devices (
 );
 create index if not exists idx_user_devices_user on public.user_devices(user_id, created_at desc);
 
+-- Ensure media collections match the current Web client schema.
+alter table public.albums
+  add column if not exists description text not null default '',
+  add column if not exists cover_file_id uuid references public.files(id) on delete set null,
+  add column if not exists updated_at timestamptz not null default now();
+
+alter table public.album_items
+  add column if not exists position integer not null default 0;
+
+create table if not exists public.playlists (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null,
+  description text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.playlist_items (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  playlist_id uuid not null references public.playlists(id) on delete cascade,
+  file_id uuid not null references public.files(id) on delete cascade,
+  position integer not null default 0,
+  created_at timestamptz not null default now(),
+  constraint playlist_items_playlist_file_key unique (playlist_id, file_id)
+);
+
+create index if not exists idx_playlist_items_user_position
+  on public.playlist_items(user_id, playlist_id, position, created_at);
+create index if not exists idx_album_items_user_position
+  on public.album_items(user_id, album_id, position, created_at);
+
 -- Non-destructive backfill from legacy auth.users.raw_user_meta_data
 update public.profiles p
 set
@@ -582,6 +615,8 @@ declare
   v_has_public_col boolean;
   v_has_is_active_col boolean;
   v_has_token_col boolean;
+  v_has_share_token_col boolean;
+  v_token_candidates text := '';
   v_has_signed_url_col boolean;
   v_dup record;
   v_dup_count integer := 0;
@@ -606,6 +641,11 @@ begin
     select 1 from information_schema.columns
     where table_schema = 'public' and table_name = 'shared_links' and column_name = 'token'
   ) into v_has_token_col;
+
+  select exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'shared_links' and column_name = 'share_token'
+  ) into v_has_share_token_col;
 
   select exists (
     select 1 from information_schema.columns
@@ -637,92 +677,81 @@ begin
     execute 'alter table public.shared_links alter column is_active set default true';
   end if;
 
-  -- Detect duplicate normalized tokens BEFORE hashing or creating idx_shared_links_token_hash.
-  -- Never silently delete or overwrite conflicting rows.
+  -- Detect duplicates across token_hash and all legacy plaintext token columns.
+  -- Distinct row/hash pairs prevent counting duplicate columns on the same row twice.
+  v_token_candidates := 'select id, user_id, nullif(trim(token_hash), '''') as norm_hash from public.shared_links where nullif(trim(token_hash), '''') is not null';
   if v_has_token_col then
-    for v_dup in
-      execute $q$
-        with candidates as (
-          select
-            id,
-            user_id,
-            coalesce(
-              nullif(trim(token_hash), ''),
-              case
-                when token is not null and trim(token) <> ''
-                  then encode(sha256(convert_to(trim(token), 'UTF8')), 'hex')
-                else null
-              end
-            ) as norm_hash
-          from public.shared_links
-        )
-        select
-          norm_hash,
-          count(*) as row_count,
-          string_agg(id::text, ', ' order by id::text) as conflict_ids,
-          string_agg(coalesce(user_id::text, 'null'), ', ' order by id::text) as conflict_users
-        from candidates
-        where norm_hash is not null
-        group by norm_hash
-        having count(*) > 1
-      $q$
-    loop
-      v_dup_count := v_dup_count + 1;
-      v_dup_summary := v_dup_summary
-        || format('[hash_prefix=%s count=%s ids=(%s) users=(%s)] ',
-                  left(v_dup.norm_hash, 12), v_dup.row_count, v_dup.conflict_ids, v_dup.conflict_users);
-      raise notice 'Duplicate normalized share token conflict: hash_prefix=%, count=%, row_ids=%, user_ids=%',
-        left(v_dup.norm_hash, 12), v_dup.row_count, v_dup.conflict_ids, v_dup.conflict_users;
-    end loop;
-  else
-    for v_dup in
-      execute $q$
-        select
-          trim(token_hash) as norm_hash,
-          count(*) as row_count,
-          string_agg(id::text, ', ' order by id::text) as conflict_ids,
-          string_agg(coalesce(user_id::text, 'null'), ', ' order by id::text) as conflict_users
-        from public.shared_links
-        where nullif(trim(token_hash), '') is not null
-        group by trim(token_hash)
-        having count(*) > 1
-      $q$
-    loop
-      v_dup_count := v_dup_count + 1;
-      v_dup_summary := v_dup_summary
-        || format('[hash_prefix=%s count=%s ids=(%s) users=(%s)] ',
-                  left(v_dup.norm_hash, 12), v_dup.row_count, v_dup.conflict_ids, v_dup.conflict_users);
-      raise notice 'Duplicate token_hash conflict: hash_prefix=%, count=%, row_ids=%, user_ids=%',
-        left(v_dup.norm_hash, 12), v_dup.row_count, v_dup.conflict_ids, v_dup.conflict_users;
-    end loop;
+    v_token_candidates := v_token_candidates || ' union all select id, user_id, encode(sha256(convert_to(trim(token), ''UTF8'')), ''hex'') from public.shared_links where nullif(trim(token), '''') is not null';
+  end if;
+  if v_has_share_token_col then
+    v_token_candidates := v_token_candidates || ' union all select id, user_id, encode(sha256(convert_to(trim(share_token), ''UTF8'')), ''hex'') from public.shared_links where nullif(trim(share_token), '''') is not null';
   end if;
 
+  for v_dup in execute
+    'with raw_candidates as (' || v_token_candidates || '), candidates as (' ||
+    'select distinct id, user_id, norm_hash from raw_candidates where norm_hash is not null) ' ||
+    'select norm_hash, count(*) as row_count, ' ||
+    'string_agg(id::text, '', '' order by id::text) as conflict_ids, ' ||
+    'string_agg(coalesce(user_id::text, ''null''), '', '' order by id::text) as conflict_users ' ||
+    'from candidates group by norm_hash having count(*) > 1'
+  loop
+    v_dup_count := v_dup_count + 1;
+    v_dup_summary := v_dup_summary
+      || format('[hash_prefix=%s count=%s ids=(%s) users=(%s)] ',
+                left(v_dup.norm_hash, 12), v_dup.row_count, v_dup.conflict_ids, v_dup.conflict_users);
+    raise notice 'Duplicate normalized share token conflict: hash_prefix=%, count=%, row_ids=%, user_ids=%',
+      left(v_dup.norm_hash, 12), v_dup.row_count, v_dup.conflict_ids, v_dup.conflict_users;
+  end loop;
+
   if v_dup_count > 0 then
-    raise exception 'Migration 02 aborted before creating unique index: detected % duplicate normalized share token group(s) in public.shared_links. Conflicting records were NOT deleted or overwritten: %. Review and revoke/rotate duplicate rows manually, then re-run.',
+    raise exception 'Migration 02 aborted before creating unique index: detected % duplicate normalized share token group(s) across token_hash/token/share_token. No rows were deleted or overwritten: %.',
       v_dup_count, trim(v_dup_summary);
   end if;
 
-  -- Safe hash backfill and legacy plaintext scrub once duplicate check passes
   if v_has_token_col then
     execute 'alter table public.shared_links alter column token drop not null';
-    execute $q$
-      update public.shared_links
-      set token_hash = encode(sha256(convert_to(trim(token), 'UTF8')), 'hex'),
-          token = null
-      where token is not null
-        and trim(token) <> ''
-        and nullif(trim(token_hash), '') is null
-    $q$;
-    execute 'update public.shared_links set token = null where token is not null and nullif(trim(token_hash), '''') is not null';
+  end if;
+  if v_has_share_token_col then
+    execute 'alter table public.shared_links alter column share_token drop not null';
   end if;
 
-  if v_has_signed_url_col then
-    execute 'alter table public.shared_links alter column signed_url drop not null';
+  if v_has_token_col and v_has_share_token_col then
     execute $q$
       update public.shared_links
-      set signed_url = null
-      where signed_url is not null
+      set token_hash = coalesce(
+        nullif(trim(token_hash), ''),
+        case when nullif(trim(token), '') is not null
+          then encode(sha256(convert_to(trim(token), 'UTF8')), 'hex') end,
+        case when nullif(trim(share_token), '') is not null
+          then encode(sha256(convert_to(trim(share_token), 'UTF8')), 'hex') end
+      )
+      where nullif(trim(token_hash), '') is null
     $q$;
+  elsif v_has_token_col then
+    execute $q$
+      update public.shared_links
+      set token_hash = encode(sha256(convert_to(trim(token), 'UTF8')), 'hex')
+      where nullif(trim(token_hash), '') is null and nullif(trim(token), '') is not null
+    $q$;
+  elsif v_has_share_token_col then
+    execute $q$
+      update public.shared_links
+      set token_hash = encode(sha256(convert_to(trim(share_token), 'UTF8')), 'hex')
+      where nullif(trim(token_hash), '') is null and nullif(trim(share_token), '') is not null
+    $q$;
+  end if;
+
+  -- Scrub plaintext bearer tokens only after token_hash has been persisted.
+  if v_has_token_col then
+    execute 'update public.shared_links set token = null where token is not null and token_hash is not null';
+  end if;
+  if v_has_share_token_col then
+    execute 'update public.shared_links set share_token = null where share_token is not null and token_hash is not null';
+  end if;
+
+  -- Preserve existing signed_url values; new share resolution issues short-lived URLs.
+  if v_has_signed_url_col then
+    execute 'alter table public.shared_links alter column signed_url drop not null';
   end if;
 end $$;
 
