@@ -24,7 +24,11 @@ const HEIC_BRANDS = new Set([
 
 class LruBlobUrlCache {
   private map = new Map<string, string>();
-  constructor(private maxEntries: number) {}
+  private maxEntries: number;
+
+  constructor(maxEntries: number) {
+    this.maxEntries = maxEntries;
+  }
 
   get(key: string): string | undefined {
     const val = this.map.get(key);

@@ -97,7 +97,11 @@ export function hashPairingToken(rawToken: string): string {
 }
 
 export class SupabasePairingBackend implements PairingPersistenceBackend {
-  constructor(private readonly adminClient: SupabaseClient) {}
+  private readonly adminClient: SupabaseClient;
+
+  constructor(adminClient: SupabaseClient) {
+    this.adminClient = adminClient;
+  }
 
   async createChallenge(record: PersistedPairingChallenge): Promise<void> {
     // Clean up prior unconsumed challenges for this user
@@ -219,7 +223,11 @@ export class SupabasePairingBackend implements PairingPersistenceBackend {
 }
 
 export class PersistentDevicePairingService {
-  constructor(private readonly backend: PairingPersistenceBackend | null) {}
+  private readonly backend: PairingPersistenceBackend | null;
+
+  constructor(backend: PairingPersistenceBackend | null) {
+    this.backend = backend;
+  }
 
   async createChallenge(userId: string, now = Date.now()): Promise<CreatePairingResult> {
     if (!userId) {

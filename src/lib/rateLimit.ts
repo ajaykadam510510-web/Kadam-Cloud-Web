@@ -31,7 +31,11 @@ export function extractClientIp(req: Request): string {
 }
 
 export class SupabaseRateLimitStore implements RateLimitStore {
-  constructor(private readonly adminClient: SupabaseClient) {}
+  private readonly adminClient: SupabaseClient;
+
+  constructor(adminClient: SupabaseClient) {
+    this.adminClient = adminClient;
+  }
 
   async consume(
     bucketKey: string,
