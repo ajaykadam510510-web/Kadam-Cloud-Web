@@ -1789,7 +1789,7 @@ export class CloudClient {
         .from('album_items')
         .select('*')
         .eq('user_id', userId)
-        .order('position', { ascending: true }),
+        .order('created_at', { ascending: true }),
       sb
         .from('playlists')
         .select('*')
