@@ -291,7 +291,7 @@ on conflict (id) do nothing;
 -- 4. Profiles: Column-Level Privileges & Privileged-Field Trigger
 -- -----------------------------------------------------------------------------
 alter table public.profiles enable row level security;
-revoke all on table public.profiles from public, anon;
+revoke all on table public.profiles from public, anon, authenticated;
 grant select, insert, delete on table public.profiles to authenticated;
 grant update (full_name, avatar_path, default_view, birth_day, birth_month, birth_year, country, updated_at)
   on table public.profiles to authenticated;
@@ -746,7 +746,18 @@ $$;
 revoke all on function public.increment_share_view_count(uuid) from public, anon, authenticated;
 grant execute on function public.increment_share_view_count(uuid) to service_role;
 
-grant select, insert, delete on table public.shared_links to authenticated;
+revoke all on table public.shared_links from public, anon, authenticated;
+grant select, delete on table public.shared_links to authenticated;
+grant insert (user_id, file_id, folder_id, token_hash, is_public, expires_at) on table public.shared_links to authenticated;
+do $$
+begin
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'shared_links' and column_name = 'item_name') then
+    execute 'grant insert (item_name) on table public.shared_links to authenticated';
+  end if;
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'shared_links' and column_name = 'allow_download') then
+    execute 'grant insert (allow_download) on table public.shared_links to authenticated';
+  end if;
+end $$;
 grant update (is_public, expires_at, token_hash) on table public.shared_links to authenticated;
 
 do $$
@@ -832,10 +843,10 @@ begin
         execute format('grant select, insert, update, delete on table public.%I to authenticated', v_legacy);
         execute format('drop trigger if exists trg_%I_immutable_user on public.%I', v_legacy, v_legacy);
         execute format('create trigger trg_%I_immutable_user before update on public.%I for each row execute procedure public.enforce_immutable_user_id()', v_legacy, v_legacy);
-        execute format('create policy %L on public.%I for select to authenticated using (auth.uid() = user_id)', v_legacy || ': select own', v_legacy);
-        execute format('create policy %L on public.%I for insert to authenticated with check (auth.uid() = user_id)', v_legacy || ': insert own', v_legacy);
-        execute format('create policy %L on public.%I for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)', v_legacy || ': update own', v_legacy);
-        execute format('create policy %L on public.%I for delete to authenticated using (auth.uid() = user_id)', v_legacy || ': delete own', v_legacy);
+        execute format('create policy %I on public.%I for select to authenticated using (auth.uid() = user_id)', v_legacy || ': select own', v_legacy);
+        execute format('create policy %I on public.%I for insert to authenticated with check (auth.uid() = user_id)', v_legacy || ': insert own', v_legacy);
+        execute format('create policy %I on public.%I for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)', v_legacy || ': update own', v_legacy);
+        execute format('create policy %I on public.%I for delete to authenticated using (auth.uid() = user_id)', v_legacy || ': delete own', v_legacy);
       else
         raise notice 'Legacy table public.% exists without user_id column; keeping default-deny RLS.', v_legacy;
       end if;

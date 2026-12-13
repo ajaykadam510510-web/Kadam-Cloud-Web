@@ -675,11 +675,18 @@ test('Scenario 16: Client users cannot modify privileged billing, quota, view_co
   for (const sql of [schemaSql, migration02Sql]) {
     assert.match(sql, /grant update \(full_name, avatar_path, default_view, birth_day, birth_month, birth_year, country, updated_at\)\s+on table public\.profiles to authenticated/i);
     assert.match(sql, /new\.plan_name is distinct from old\.plan_name\s+or new\.storage_limit_bytes is distinct from old\.storage_limit_bytes/i);
-    assert.match(sql, /grant update \(is_public, expires_at, token_hash\) on table public\.shared_links to authenticated/i);
+    assert.match(sql, /grant update \([^)]*is_public[^)]*expires_at[^)]*token_hash[^)]*\)\s+on table public\.shared_links to authenticated/i);
     assert.match(sql, /new\.view_count is distinct from old\.view_count/i);
     assert.match(sql, /new\.user_id is distinct from old\.user_id/i);
     assert.match(sql, /revoke all on function public\.increment_share_view_count\(uuid\) from public, anon, authenticated/i);
   }
+
+  // Migration 02 must revoke inherited table-level grants before applying restricted grants.
+  assert.match(migration02Sql, /revoke all on table public\.profiles from public, anon, authenticated/i);
+  assert.match(migration02Sql, /revoke all on table public\.shared_links from public, anon, authenticated/i);
+  assert.match(migration02Sql, /grant insert \(user_id, file_id, folder_id, token_hash, is_public, expires_at\) on table public\.shared_links to authenticated/i);
+  assert.match(migration02Sql, /grant insert \(item_name\) on table public\.shared_links to authenticated/i);
+  assert.match(migration02Sql, /grant insert \(allow_download\) on table public\.shared_links to authenticated/i);
 
   // Client updateProfile cannot mutate plan_name/storage_limit_bytes directly and hits server-side guard
   const updateProfileBlock = cloudClientSource.slice(

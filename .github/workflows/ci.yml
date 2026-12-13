@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: TypeScript, tests, and production build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: TypeScript validation
+        run: bun run lint
+
+      - name: Run automated tests
+        run: bunx tsx --test tests/*.test.ts
+
+      - name: Production build
+        run: bun run build
+
+  migration-02-postgres:
+    name: Migration 02 on disposable PostgreSQL 17
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kadam_cloud_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d kadam_cloud_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: kadam_cloud_fixture
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Build disposable live-schema fixture
+        run: psql -v ON_ERROR_STOP=1 -f tests/fixtures/migration02-live-schema.sql
+
+      - name: Execute Migration 02 in disposable database
+        run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261212_02_comprehensive_security_hardening.sql
+
+      - name: Assert critical schema and security outcomes
+        run: |
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='album_items' AND column_name='position') THEN
+              RAISE EXCEPTION 'album_items.position was not added';
+            END IF;
+            IF to_regclass('public.playlists') IS NULL OR to_regclass('public.playlist_items') IS NULL THEN
+              RAISE EXCEPTION 'playlist tables were not created';
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='idx_shared_links_token_hash') THEN
+              RAISE EXCEPTION 'share token hash index missing';
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname='storage' AND tablename='objects' AND policyname='Storage: upload own kadam-cloud-files') THEN
+              RAISE EXCEPTION 'storage upload policy missing';
+            END IF;
+            IF EXISTS (SELECT 1 FROM pg_policies WHERE schemaname='storage' AND tablename='objects' AND policyname='legacy kadam-cloud-files read') THEN
+              RAISE EXCEPTION 'legacy storage policy was not replaced';
+            END IF;
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated')
+               AND has_table_privilege('authenticated', 'public.shared_links', 'INSERT') THEN
+              RAISE EXCEPTION 'unexpected table-level INSERT grant remains on shared_links';
+            END IF;
+          END $$;
+          SQL

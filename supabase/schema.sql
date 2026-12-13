@@ -38,7 +38,7 @@ create table if not exists public.profiles (
 );
 
 alter table public.profiles enable row level security;
-revoke all on table public.profiles from public, anon;
+revoke all on table public.profiles from public, anon, authenticated;
 grant select, insert, delete on table public.profiles to authenticated;
 grant update (full_name, avatar_path, default_view, birth_day, birth_month, birth_year, country, updated_at)
   on table public.profiles to authenticated;
@@ -353,8 +353,9 @@ create index if not exists idx_shared_links_user on public.shared_links(user_id)
 create index if not exists idx_shared_links_token on public.shared_links(token);
 create index if not exists idx_shared_links_token_hash on public.shared_links(token_hash) where token_hash is not null;
 alter table public.shared_links enable row level security;
-revoke all on table public.shared_links from public, anon;
-grant select, insert, delete on table public.shared_links to authenticated;
+revoke all on table public.shared_links from public, anon, authenticated;
+grant select, delete on table public.shared_links to authenticated;
+grant insert (user_id, file_id, folder_id, token_hash, is_public, expires_at) on table public.shared_links to authenticated;
 grant update (is_public, expires_at, token_hash) on table public.shared_links to authenticated;
 
 create table if not exists public.shared_link_secrets (
