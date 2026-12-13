@@ -738,18 +738,32 @@ begin
 
   -- Include the live legacy share_token column in duplicate and consistency checks.
   if v_has_share_token_col then
-    execute $q$
-      select count(*) from public.shared_links s
-      where s.share_token is not null and trim(s.share_token) <> ''
-        and exists (
-          select 1 from public.shared_links x
-          where x.id <> s.id and (
-            nullif(trim(x.token_hash), '') = encode(sha256(convert_to(trim(s.share_token), 'UTF8')), 'hex')
-            or (x.token is not null and encode(sha256(convert_to(trim(x.token), 'UTF8')), 'hex') = encode(sha256(convert_to(trim(s.share_token), 'UTF8')), 'hex'))
-            or (x.share_token is not null and encode(sha256(convert_to(trim(x.share_token), 'UTF8')), 'hex') = encode(sha256(convert_to(trim(s.share_token), 'UTF8')), 'hex'))
+    if v_has_token_col then
+      execute $q$
+        select count(*) from public.shared_links s
+        where s.share_token is not null and trim(s.share_token) <> ''
+          and exists (
+            select 1 from public.shared_links x
+            where x.id <> s.id and (
+              nullif(trim(x.token_hash), '') = encode(sha256(convert_to(trim(s.share_token), 'UTF8')), 'hex')
+              or (x.token is not null and encode(sha256(convert_to(trim(x.token), 'UTF8')), 'hex') = encode(sha256(convert_to(trim(s.share_token), 'UTF8')), 'hex'))
+              or (x.share_token is not null and encode(sha256(convert_to(trim(x.share_token), 'UTF8')), 'hex') = encode(sha256(convert_to(trim(s.share_token), 'UTF8')), 'hex'))
+            )
           )
-        )
-    $q$ into v_token_mismatch_count;
+      $q$ into v_token_mismatch_count;
+    else
+      execute $q$
+        select count(*) from public.shared_links s
+        where s.share_token is not null and trim(s.share_token) <> ''
+          and exists (
+            select 1 from public.shared_links x
+            where x.id <> s.id and (
+              nullif(trim(x.token_hash), '') = encode(sha256(convert_to(trim(s.share_token), 'UTF8')), 'hex')
+              or (x.share_token is not null and encode(sha256(convert_to(trim(x.share_token), 'UTF8')), 'hex') = encode(sha256(convert_to(trim(s.share_token), 'UTF8')), 'hex'))
+            )
+          )
+      $q$ into v_token_mismatch_count;
+    end if;
     if v_token_mismatch_count > 0 then
       raise exception 'Migration 02 aborted: duplicate share_token conflicts with existing token records (% conflicts).', v_token_mismatch_count;
     end if;
@@ -760,6 +774,15 @@ begin
       $q$ into v_token_mismatch_count;
       if v_token_mismatch_count > 0 then
         raise exception 'Migration 02 aborted: token and share_token disagree in % row(s).', v_token_mismatch_count;
+      end if;
+      execute $q$
+        select count(*) from public.shared_links
+        where nullif(trim(token_hash), '') is not null
+          and token is not null and trim(token) <> ''
+          and token_hash <> encode(sha256(convert_to(trim(token), 'UTF8')), 'hex')
+      $q$ into v_token_mismatch_count;
+      if v_token_mismatch_count > 0 then
+        raise exception 'Migration 02 aborted: token_hash does not match token in % row(s).', v_token_mismatch_count;
       end if;
     end if;
     execute $q$
