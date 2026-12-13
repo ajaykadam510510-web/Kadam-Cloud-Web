@@ -292,7 +292,11 @@ on conflict (id) do nothing;
 -- -----------------------------------------------------------------------------
 alter table public.profiles enable row level security;
 revoke all on table public.profiles from public, anon, authenticated;
-grant select, insert, delete on table public.profiles to authenticated;
+grant select, delete on table public.profiles to authenticated;
+-- Restrict profile creation to explicitly approved columns. RLS below additionally
+-- forces plan_name/storage_limit_bytes to the Free-tier defaults on INSERT.
+grant insert (id, full_name, avatar_path, plan_name, storage_limit_bytes, default_view, birth_day, birth_month, birth_year, country, updated_at)
+  on table public.profiles to authenticated;
 grant update (full_name, avatar_path, default_view, birth_day, birth_month, birth_year, country, updated_at)
   on table public.profiles to authenticated;
 
