@@ -44,6 +44,7 @@ import {
   isFolderTrashed,
 } from '../lib/trashUtils';
 import { UserAvatar } from './UserAvatar';
+import { PhoneStoragePanel } from './PhoneStoragePanel';
 import {
   PASSWORD_MIN_LENGTH,
   PASSWORD_POLICY_HINT,
@@ -124,6 +125,7 @@ const SETTINGS_NAV: {
     icon: ArrowUpDown,
     subItems: [
       { label: 'Upload and download', anchorId: 'settings-transfers-ud' },
+      { label: 'Phone storage', anchorId: 'settings-phone-storage' },
       { label: 'Transfer tools', anchorId: 'settings-transfers-tools' },
       { label: 'Import history', anchorId: 'settings-transfers-history' },
     ],
@@ -2711,6 +2713,8 @@ export function SettingsView({
                 </div>
               </div>
             </section>
+
+            <PhoneStoragePanel />
 
             {/* Transfer tools */}
             <section
