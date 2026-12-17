@@ -1,10 +1,24 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Download, HardDrive, Link2, RefreshCw, ShieldCheck, Upload, Wifi, WifiOff } from 'lucide-react';
 import { formatBytes } from '../lib/format';
 
 interface PhoneStorageFile {
   name: string;
   size: number;
+}
+
+const PHONE_STORAGE_SETTINGS_KEY = 'kadam-cloud-phone-storage-settings';
+
+function readSavedPhoneStorageSettings(): { endpoint: string; token: string } | null {
+  try {
+    const raw = window.localStorage.getItem(PHONE_STORAGE_SETTINGS_KEY);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as { endpoint?: unknown; token?: unknown };
+    if (typeof value.endpoint !== 'string' || typeof value.token !== 'string' || !value.token.trim()) return null;
+    return { endpoint: value.endpoint, token: value.token };
+  } catch {
+    return null;
+  }
 }
 
 function normalizeBaseUrl(value: string): string {
@@ -41,14 +55,69 @@ async function readError(response: Response): Promise<string> {
 }
 
 export function PhoneStoragePanel() {
-  const [endpoint, setEndpoint] = useState('https://laptop-skpv33ic.tail1b804d.ts.net');
-  const [token, setToken] = useState('');
+  const [endpoint, setEndpoint] = useState(() => readSavedPhoneStorageSettings()?.endpoint ?? 'https://laptop-skpv33ic.tail1b804d.ts.net');
+  const [token, setToken] = useState(() => readSavedPhoneStorageSettings()?.token ?? '');
+  const [rememberOnThisDevice, setRememberOnThisDevice] = useState(() => Boolean(readSavedPhoneStorageSettings()));
   const [connected, setConnected] = useState(false);
   const [files, setFiles] = useState<PhoneStorageFile[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Reconnect automatically after reload and whenever the browser comes back online.
+  // The token is saved only after the user explicitly enables "Remember on this device".
+  useEffect(() => {
+    let active = true;
+    let checking = false;
+
+    const checkSavedConnection = async () => {
+      if (checking) return;
+      const saved = readSavedPhoneStorageSettings();
+      if (!saved) return;
+      checking = true;
+      try {
+        const base = normalizeBaseUrl(saved.endpoint);
+        if (!isTailnetAddress(base)) throw new Error('Invalid saved Tailscale address.');
+        const headers = { Authorization: `Bearer ${saved.token.trim()}` };
+        const healthResponse = await fetch(`${base}/health`, { headers });
+        if (!healthResponse.ok) throw new Error('Phone server is not reachable.');
+        const health = await healthResponse.json();
+        if (health?.status !== 'online') throw new Error('Phone server is offline.');
+        const filesResponse = await fetch(`${base}/files`, { headers });
+        if (!filesResponse.ok) throw new Error('Unable to load phone files.');
+        const data = await filesResponse.json();
+        if (!Array.isArray(data)) throw new Error('Invalid phone file list.');
+        if (!active) return;
+        setEndpoint(saved.endpoint);
+        setToken(saved.token);
+        setFiles(data.filter((item: unknown): item is PhoneStorageFile => {
+          if (!item || typeof item !== 'object') return false;
+          const row = item as Record<string, unknown>;
+          return typeof row.name === 'string' && typeof row.size === 'number';
+        }));
+        setConnected(true);
+        setError(null);
+        setMessage('Phone storage connected automatically.');
+      } catch {
+        if (active) {
+          setConnected(false);
+          setFiles([]);
+        }
+      } finally {
+        checking = false;
+      }
+    };
+
+    void checkSavedConnection();
+    const intervalId = window.setInterval(() => void checkSavedConnection(), 30000);
+    window.addEventListener('online', checkSavedConnection);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('online', checkSavedConnection);
+    };
+  }, []);
 
   const getBaseUrl = () => {
     const base = normalizeBaseUrl(endpoint);
@@ -75,6 +144,11 @@ export function PhoneStoragePanel() {
       const health = await response.json();
       if (health?.status !== 'online') throw new Error('Phone storage server did not report online status.');
       setConnected(true);
+      if (rememberOnThisDevice) {
+        window.localStorage.setItem(PHONE_STORAGE_SETTINGS_KEY, JSON.stringify({ endpoint: base, token: token.trim() }));
+      } else {
+        window.localStorage.removeItem(PHONE_STORAGE_SETTINGS_KEY);
+      }
       setMessage('Phone storage connected.');
       await loadFiles(base);
     } catch (err) {
@@ -172,7 +246,9 @@ export function PhoneStoragePanel() {
     setConnected(false);
     setFiles([]);
     setToken('');
-    setMessage('Disconnected. The token was cleared from this page.');
+    setRememberOnThisDevice(false);
+    window.localStorage.removeItem(PHONE_STORAGE_SETTINGS_KEY);
+    setMessage('Disconnected. Saved connection details were cleared from this browser.');
     setError(null);
   };
 
@@ -226,7 +302,24 @@ export function PhoneStoragePanel() {
                 placeholder="Paste the token from Termux"
                 className="w-full h-10 rounded-[5px] border border-[#383838] bg-[#101010] px-3 text-[13px] text-white outline-none focus:border-[#16C79A]"
               />
-              <span className="block text-[11px] text-[#777777]">Token stays in this page's memory only. It is not saved to Supabase or browser storage.</span>
+              <span className="block text-[11px] text-[#777777]">Token is used only by this browser to authenticate with your phone.</span>
+            </label>
+
+            <label className="flex items-start gap-2 text-[11.5px] text-[#B3B3B3]">
+              <input
+                type="checkbox"
+                checked={rememberOnThisDevice}
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  setRememberOnThisDevice(checked);
+                  if (!checked) window.localStorage.removeItem(PHONE_STORAGE_SETTINGS_KEY);
+                }}
+                className="mt-0.5 accent-[#16C79A]"
+              />
+              <span>
+                Remember on this device and auto-connect.
+                <span className="block text-[10.5px] text-[#777777] mt-0.5">Your phone token will be stored in this browser's local storage, not in Supabase. Use this only on your personal, protected device.</span>
+              </span>
             </label>
 
             <div className="flex flex-wrap gap-2">
