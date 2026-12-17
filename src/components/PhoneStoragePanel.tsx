@@ -14,6 +14,8 @@ function normalizeBaseUrl(value: string): string {
 function isTailnetAddress(value: string): boolean {
   try {
     const url = new URL(value);
+    if (url.username || url.password || url.search || url.hash) return false;
+    if (url.hostname.endsWith('.ts.net')) return url.protocol === 'https:';
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
     if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') return true;
     const octets = url.hostname.split('.').map(Number);
@@ -39,7 +41,7 @@ async function readError(response: Response): Promise<string> {
 }
 
 export function PhoneStoragePanel() {
-  const [endpoint, setEndpoint] = useState('http://100.118.56.115:3000');
+  const [endpoint, setEndpoint] = useState('https://laptop-skpv33ic.tail1b804d.ts.net');
   const [token, setToken] = useState('');
   const [connected, setConnected] = useState(false);
   const [files, setFiles] = useState<PhoneStorageFile[]>([]);
@@ -51,7 +53,7 @@ export function PhoneStoragePanel() {
   const getBaseUrl = () => {
     const base = normalizeBaseUrl(endpoint);
     if (!isTailnetAddress(base)) {
-      throw new Error('Enter your phone Tailscale IP address, for example http://100.x.x.x:3000.');
+      throw new Error('Enter a Tailscale HTTPS address ending in .ts.net, or a Tailscale IP for local development.');
     }
     if (window.location.protocol === 'https:' && base.startsWith('http:')) {
       throw new Error('This HTTPS website cannot call an HTTP phone server. An HTTPS endpoint is required for the live website.');
@@ -205,7 +207,7 @@ export function PhoneStoragePanel() {
                 }}
                 spellCheck={false}
                 autoComplete="off"
-                placeholder="http://100.x.x.x:3000"
+                placeholder="https://your-device.tailnet.ts.net"
                 className="w-full h-10 rounded-[5px] border border-[#383838] bg-[#101010] px-3 text-[13px] text-white outline-none focus:border-[#16C79A]"
               />
             </label>
@@ -259,7 +261,7 @@ export function PhoneStoragePanel() {
             </div>
 
             {window.location.protocol === 'https:' && endpoint.trim().startsWith('http:') && (
-              <p className="text-[11.5px] text-amber-300">The live HTTPS website requires an HTTPS phone endpoint. HTTP phone connections are available only from a local development page.</p>
+              <p className="text-[11.5px] text-amber-300">Use your laptop's Tailscale HTTPS Serve address. Keep the laptop, phone, Proxy, and Tailscale online.</p>
             )}
             {error && <p role="alert" className="text-[12px] text-red-400">{error}</p>}
             {message && <p role="status" className="text-[12px] text-[#17C9A5]">{message}</p>}
