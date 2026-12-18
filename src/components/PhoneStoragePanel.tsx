@@ -8,6 +8,7 @@ interface PhoneStorageFile {
 }
 
 const PHONE_STORAGE_SETTINGS_KEY = 'kadam-cloud-phone-storage-settings';
+const DEFAULT_PHONE_STORAGE_ENDPOINT = 'https://barriers-recreation-voice-adipex.trycloudflare.com';
 
 function readSavedPhoneStorageSettings(): { endpoint: string; token: string } | null {
   try {
@@ -15,7 +16,9 @@ function readSavedPhoneStorageSettings(): { endpoint: string; token: string } | 
     if (!raw) return null;
     const value = JSON.parse(raw) as { endpoint?: unknown; token?: unknown };
     if (typeof value.endpoint !== 'string' || typeof value.token !== 'string' || !value.token.trim()) return null;
-    return { endpoint: value.endpoint, token: value.token };
+    const endpoint = value.endpoint.includes('laptop-skpv33ic.tail1b804d.ts.net') ? DEFAULT_PHONE_STORAGE_ENDPOINT : value.endpoint;
+    if (endpoint !== value.endpoint) window.localStorage.setItem(PHONE_STORAGE_SETTINGS_KEY, JSON.stringify({ endpoint, token: value.token }));
+    return { endpoint, token: value.token };
   } catch {
     return null;
   }
@@ -29,7 +32,7 @@ function isTailnetAddress(value: string): boolean {
   try {
     const url = new URL(value);
     if (url.username || url.password || url.search || url.hash) return false;
-    if (url.hostname.endsWith('.ts.net')) return url.protocol === 'https:';
+    if (url.hostname.endsWith('.ts.net') || url.hostname.endsWith('.trycloudflare.com')) return url.protocol === 'https:';
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
     if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') return true;
     const octets = url.hostname.split('.').map(Number);
@@ -55,7 +58,7 @@ async function readError(response: Response): Promise<string> {
 }
 
 export function PhoneStoragePanel() {
-  const [endpoint, setEndpoint] = useState(() => readSavedPhoneStorageSettings()?.endpoint ?? 'https://laptop-skpv33ic.tail1b804d.ts.net');
+  const [endpoint, setEndpoint] = useState(() => readSavedPhoneStorageSettings()?.endpoint ?? DEFAULT_PHONE_STORAGE_ENDPOINT);
   const [token, setToken] = useState(() => readSavedPhoneStorageSettings()?.token ?? '');
   const [rememberOnThisDevice, setRememberOnThisDevice] = useState(() => Boolean(readSavedPhoneStorageSettings()));
   const [connected, setConnected] = useState(false);
@@ -122,7 +125,7 @@ export function PhoneStoragePanel() {
   const getBaseUrl = () => {
     const base = normalizeBaseUrl(endpoint);
     if (!isTailnetAddress(base)) {
-      throw new Error('Enter a Tailscale HTTPS address ending in .ts.net, or a Tailscale IP for local development.');
+      throw new Error('Enter an HTTPS Tailscale or Cloudflare Tunnel address, or a Tailscale IP for local development.');
     }
     if (window.location.protocol === 'https:' && base.startsWith('http:')) {
       throw new Error('This HTTPS website cannot call an HTTP phone server. An HTTPS endpoint is required for the live website.');
@@ -354,7 +357,7 @@ export function PhoneStoragePanel() {
             </div>
 
             {window.location.protocol === 'https:' && endpoint.trim().startsWith('http:') && (
-              <p className="text-[11.5px] text-amber-300">Use your laptop's Tailscale HTTPS Serve address. Keep the laptop, phone, Proxy, and Tailscale online.</p>
+              <p className="text-[11.5px] text-amber-300">Use the HTTPS Cloudflare Tunnel address shown by Termux. Keep the phone, its storage server, and Cloudflare Tunnel running.</p>
             )}
             {error && <p role="alert" className="text-[12px] text-red-400">{error}</p>}
             {message && <p role="status" className="text-[12px] text-[#17C9A5]">{message}</p>}
@@ -409,7 +412,7 @@ export function PhoneStoragePanel() {
 
           <p className="flex items-start gap-2 text-[11px] leading-5 text-[#777777]">
             <ShieldCheck size={14} className="shrink-0 mt-0.5" />
-            This is a personal phone-storage panel. Existing Cloud Drive uploads remain on Supabase. Keep the phone online and Tailscale connected. The phone API must allow this website's CORS origin; never expose its token publicly.
+            This is a personal phone-storage panel. Existing Cloud Drive uploads remain on Supabase. Keep the phone, storage server, and Cloudflare Tunnel online. The phone API must allow this website's CORS origin; never expose its token publicly.
           </p>
         </div>
       </div>

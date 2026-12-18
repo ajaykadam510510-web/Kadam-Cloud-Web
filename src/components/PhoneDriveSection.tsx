@@ -13,6 +13,7 @@ interface SavedPhoneSettings {
 }
 
 const SETTINGS_KEY = 'kadam-cloud-phone-storage-settings';
+const DEFAULT_PHONE_STORAGE_ENDPOINT = 'https://barriers-recreation-voice-adipex.trycloudflare.com';
 
 function getSavedSettings(): SavedPhoneSettings | null {
   try {
@@ -20,7 +21,9 @@ function getSavedSettings(): SavedPhoneSettings | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SavedPhoneSettings>;
     if (typeof parsed.endpoint !== 'string' || typeof parsed.token !== 'string' || !parsed.token.trim()) return null;
-    return { endpoint: parsed.endpoint.trim().replace(/\/+$/, ''), token: parsed.token.trim() };
+    const endpoint = parsed.endpoint.includes('laptop-skpv33ic.tail1b804d.ts.net') ? DEFAULT_PHONE_STORAGE_ENDPOINT : parsed.endpoint.trim().replace(/\/+$/, '');
+    if (endpoint !== parsed.endpoint) window.localStorage.setItem(SETTINGS_KEY, JSON.stringify({ endpoint, token: parsed.token.trim() }));
+    return { endpoint, token: parsed.token.trim() };
   } catch {
     return null;
   }
