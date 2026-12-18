@@ -13,6 +13,7 @@ interface SavedPhoneSettings {
 }
 
 const SETTINGS_KEY = 'kadam-cloud-phone-storage-settings';
+const DEFAULT_PHONE_STORAGE_ENDPOINT = 'https://barriers-recreation-voice-adipex.trycloudflare.com';
 
 function getSavedSettings(): SavedPhoneSettings | null {
   try {
