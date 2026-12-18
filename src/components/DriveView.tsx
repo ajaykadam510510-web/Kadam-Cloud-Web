@@ -54,6 +54,7 @@ import { formatBytes, formatCategoryLabel, formatDateTime } from '../lib/format'
 import { FileTypeIcon, FolderGraphic } from './FileIcon';
 import { FolderDestinationModal } from './Modals';
 import { MobileBottomSheet, MobileRadioCircle } from './MobileBottomSheet';
+import { PhoneDriveSection } from './PhoneDriveSection';
 import { useResolvedImageUrl } from '../lib/heicPreview';
 import {
   buildFolderMap,
@@ -1172,6 +1173,8 @@ export function DriveView({
           e.target.value = '';
         }}
       />
+
+      {mode === 'drive' && currentFolderId === null && <PhoneDriveSection />}
 
       {/* Mobile Native View (< md) matching reference screenshots */}
       <div className="md:hidden -mx-4 flex-1 flex flex-col min-h-0 relative">
