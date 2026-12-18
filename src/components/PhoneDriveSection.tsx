@@ -20,7 +20,7 @@ function getSavedSettings(): SavedPhoneSettings | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SavedPhoneSettings>;
     if (typeof parsed.endpoint !== 'string' || typeof parsed.token !== 'string' || !parsed.token.trim()) return null;
-    return { endpoint: parsed.endpoint.trim().replace(/\\/+$/, ''), token: parsed.token.trim() };
+    return { endpoint: parsed.endpoint.trim().replace(/\/+$/, ''), token: parsed.token.trim() };
   } catch {
     return null;
   }
