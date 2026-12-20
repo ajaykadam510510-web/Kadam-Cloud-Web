@@ -171,20 +171,29 @@ function BackupButtonIcon() {
 function DeviceRowGraphic({ platform }: { platform: CloudDeviceEntry['platform'] }) {
   if (platform === 'desktop') {
     return (
-      <div className="w-8 h-9 flex items-center justify-center shrink-0">
+      <div
+        data-kc-device-graphic="true"
+        className="w-8 h-9 flex items-center justify-center shrink-0"
+      >
         <Laptop size={24} className="text-[#BDBDBD]" strokeWidth={1.75} />
       </div>
     );
   }
   if (platform === 'tablet') {
     return (
-      <div className="w-8 h-9 flex items-center justify-center shrink-0">
+      <div
+        data-kc-device-graphic="true"
+        className="w-8 h-9 flex items-center justify-center shrink-0"
+      >
         <Tablet size={24} className="text-[#BDBDBD]" strokeWidth={1.75} />
       </div>
     );
   }
   return (
-    <div className="w-8 h-9 flex items-center justify-center shrink-0">
+    <div
+      data-kc-device-graphic="true"
+      className="w-8 h-9 flex items-center justify-center shrink-0"
+    >
       <svg
         width="22"
         height="32"
@@ -193,11 +202,27 @@ function DeviceRowGraphic({ platform }: { platform: CloudDeviceEntry['platform']
         xmlns="http://www.w3.org/2000/svg"
         aria-hidden="true"
       >
-        <rect x="2" y="1" width="18" height="30" rx="2.5" fill="#BDBDBD" />
-        <rect x="4" y="4.5" width="14" height="22" rx="1" fill="#232426" />
-        <circle cx="11" cy="28.75" r="0.9" fill="#232426" />
+        <rect
+          data-kc-phone-body="true"
+          x="2"
+          y="1"
+          width="18"
+          height="30"
+          rx="2.5"
+          fill="#BDBDBD"
+        />
+        <rect
+          data-kc-phone-screen="true"
+          x="4"
+          y="4.5"
+          width="14"
+          height="22"
+          rx="1"
+          fill="#232426"
+        />
+        <circle data-kc-phone-screen="true" cx="11" cy="28.75" r="0.9" fill="#232426" />
         {platform === 'android' ? (
-          <g fill="#BDBDBD">
+          <g data-kc-phone-body="true" fill="#BDBDBD">
             <path d="M8.1 11.4l-.8-1.2a.28.28 0 01.47-.3l.83 1.23a4.2 4.2 0 014.8 0l.83-1.23a.28.28 0 11.47.3l-.8 1.2c1 .68 1.65 1.73 1.73 2.9H6.37c.08-1.17.73-2.22 1.73-2.9zm1.35 1.4a.42.42 0 100-.84.42.42 0 000 .84zm3.1 0a.42.42 0 100-.84.42.42 0 000 .84z" />
             <rect x="6.5" y="14.9" width="9" height="6.1" rx="1.1" />
             <rect x="4.9" y="14.9" width="1.15" height="4.2" rx="0.57" />
@@ -206,7 +231,7 @@ function DeviceRowGraphic({ platform }: { platform: CloudDeviceEntry['platform']
             <rect x="12.35" y="20.6" width="1.35" height="2.4" rx="0.65" />
           </g>
         ) : (
-          <circle cx="11" cy="15.5" r="3" stroke="#BDBDBD" strokeWidth="1.2" />
+          <circle data-kc-phone-stroke="true" cx="11" cy="15.5" r="3" stroke="#BDBDBD" strokeWidth="1.2" />
         )}
       </svg>
     </div>
@@ -1857,6 +1882,7 @@ export function DeviceCentreView({
             <div className="grid grid-cols-2 gap-2.5 mt-4">
               <button
                 type="button"
+                data-kc-primary-btn="true"
                 onClick={() => onOpenModal('backup')}
                 className="h-[40px] px-3 rounded-[6px] bg-white active:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center justify-center gap-1.5"
               >
@@ -1865,6 +1891,7 @@ export function DeviceCentreView({
               </button>
               <button
                 type="button"
+                data-kc-secondary-btn="true"
                 onClick={() => onOpenModal('sync')}
                 className="h-[40px] px-3 rounded-[6px] bg-[#262626] active:bg-[#323232] text-white font-semibold text-[13.5px] inline-flex items-center justify-center gap-1.5"
               >
@@ -2388,6 +2415,7 @@ export function DeviceCentreView({
             <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
               <button
                 type="button"
+                data-kc-primary-btn="true"
                 onClick={() => onOpenModal('backup')}
                 className="h-[38px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
               >
@@ -2396,6 +2424,7 @@ export function DeviceCentreView({
               </button>
               <button
                 type="button"
+                data-kc-secondary-btn="true"
                 onClick={() => onOpenModal('sync')}
                 className="h-[38px] px-4 rounded-[4px] bg-[#141414] hover:bg-[#242424] border border-[#525252] text-white font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
               >
@@ -3316,6 +3345,7 @@ export function DeviceCentreView({
         <div className="flex items-center gap-2.5 mb-3">
           <button
             type="button"
+            data-kc-primary-btn="true"
             onClick={() => onOpenModal('backup')}
             className="flex-1 h-[40px] px-3 rounded-[6px] bg-white active:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center justify-center gap-2 whitespace-nowrap"
           >
@@ -3324,6 +3354,7 @@ export function DeviceCentreView({
           </button>
           <button
             type="button"
+            data-kc-secondary-btn="true"
             onClick={() => onOpenModal('sync')}
             className="flex-1 h-[40px] px-3 rounded-[6px] bg-[#262626] active:bg-[#323232] text-white font-semibold text-[13.5px] inline-flex items-center justify-center gap-2 whitespace-nowrap"
           >
@@ -3332,6 +3363,7 @@ export function DeviceCentreView({
           </button>
           <button
             type="button"
+            data-kc-secondary-btn="true"
             onClick={() => setPairingOpen(true)}
             aria-label="Pair device via QR code"
             className="w-[40px] h-[40px] rounded-[6px] bg-[#262626] active:bg-[#323232] text-white inline-flex items-center justify-center shrink-0"
@@ -3345,6 +3377,8 @@ export function DeviceCentreView({
         <div className="mb-3">
           <button
             type="button"
+            data-kc-device-status-pill="true"
+            data-status={statusFilter}
             onClick={() => setMobileStatusSheetOpen(true)}
             className={`h-[32px] px-3.5 rounded-full text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${statusPillClass}`}
           >
@@ -3567,6 +3601,7 @@ export function DeviceCentreView({
         <div className="flex items-center gap-3 mb-4 flex-wrap">
           <button
             type="button"
+            data-kc-primary-btn="true"
             onClick={() => onOpenModal('backup')}
             className="h-[38px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
           >
@@ -3575,6 +3610,7 @@ export function DeviceCentreView({
           </button>
           <button
             type="button"
+            data-kc-secondary-btn="true"
             onClick={() => onOpenModal('sync')}
             className="h-[38px] px-4 rounded-[4px] bg-[#2A2B2C] hover:bg-[#363739] text-white font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
           >
@@ -3638,6 +3674,8 @@ export function DeviceCentreView({
           <div className="relative" ref={statusMenuRef}>
             <button
               type="button"
+              data-kc-device-status-pill="true"
+              data-status={statusFilter}
               onClick={() => setStatusMenuOpen((v) => !v)}
               className={`h-[28px] px-3 rounded-full text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${statusPillClass}`}
             >
@@ -3698,7 +3736,10 @@ export function DeviceCentreView({
           ) : (
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="h-[40px] border-b border-[#2B2B2B] text-[12px] text-[#A0A0A0]">
+                <tr
+                  data-kc-table-head="true"
+                  className="h-[40px] border-b border-[#2B2B2B] text-[12px] text-[#A0A0A0]"
+                >
                   <th className="font-medium pr-4 pl-2">
                     <button
                       type="button"
@@ -3753,6 +3794,8 @@ export function DeviceCentreView({
                     return (
                       <tr
                         key={device.id}
+                        data-kc-device-row="true"
+                        aria-selected={selected ? 'true' : undefined}
                         onClick={(e) => handleRowClick(e, device.id)}
                         onDoubleClick={() => setActiveDeviceId(device.id)}
                         className={`group border-b border-[#242424] transition-colors cursor-pointer ${
@@ -3771,12 +3814,20 @@ export function DeviceCentreView({
 
                               {effectiveStatus === 'attention' ? (
                                 <div className="flex items-center gap-1.5 mt-0.5 relative">
-                                  <AlertTriangle size={13} className="text-[#E06C75] shrink-0" />
-                                  <span className="text-[12px] text-[#E06C75]">
+                                  <AlertTriangle
+                                    data-kc-attention-badge="true"
+                                    size={13}
+                                    className="text-[#E06C75] shrink-0"
+                                  />
+                                  <span
+                                    data-kc-attention-badge="true"
+                                    className="text-[12px] text-[#E06C75]"
+                                  >
                                     Attention needed
                                   </span>
                                   <button
                                     type="button"
+                                    data-kc-info-dot="true"
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setInfoNoteDeviceId(noteOpen ? null : device.id);

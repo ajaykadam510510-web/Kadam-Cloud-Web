@@ -2289,6 +2289,7 @@ export function DriveView({
 
         {/* Right Toolbar Icons matching screenshot */}
         <div className="flex items-center gap-1 text-[#D4D4D4] ml-auto">
+          {mode !== 'recents' && (
           <div className="relative">
             <button
               type="button"
@@ -2343,6 +2344,7 @@ export function DriveView({
               </div>
             )}
           </div>
+          )}
 
           <button
             type="button"
@@ -2483,7 +2485,10 @@ export function DriveView({
           ) : mode === 'recents' ? (
             <div className="w-full overflow-x-auto">
               <div className="min-w-[640px]">
-                <div className="grid grid-cols-12 h-[38px] border-b border-[#262626] text-[12px] font-medium text-[#A3A3A3] items-center px-2">
+                <div
+                  data-kc-recents-head="true"
+                  className="grid grid-cols-12 h-[38px] border-b border-[#262626] text-[12px] font-medium text-[#A3A3A3] items-center px-2"
+                >
                   <div className="col-span-6">Name</div>
                   <div className="col-span-4">Activity</div>
                   <div className="col-span-2">Location</div>
@@ -2492,14 +2497,20 @@ export function DriveView({
                 <div className="space-y-4 pt-3">
                   {recentDayGroups.map((day) => (
                     <div key={day.dayKey} className="space-y-1">
-                      <p className="px-2 py-1 text-[12.5px] font-medium text-[#A3A3A3]">
+                      <p
+                        data-kc-recents-day="true"
+                        className="px-2 py-1 text-[12.5px] font-medium text-[#A3A3A3]"
+                      >
                         {day.dayLabel}
                       </p>
                       {day.folderGroups.map((grp) => {
                         const isCollapsed = Boolean(collapsedRecentGroups[grp.groupKey]);
                         return (
                           <div key={grp.groupKey}>
-                            <div className="grid grid-cols-12 h-[42px] items-center px-2 rounded-[4px] hover:bg-[#1C1C1C]">
+                            <div
+                              data-kc-recents-row="true"
+                              className="grid grid-cols-12 h-[42px] items-center px-2 rounded-[4px] hover:bg-[#1C1C1C]"
+                            >
                               <div className="col-span-6 flex items-center gap-2.5 min-w-0 pr-3">
                                 <button
                                   type="button"
@@ -2534,6 +2545,7 @@ export function DriveView({
                               <div className="col-span-2 text-[13px]">
                                 <button
                                   type="button"
+                                  data-kc-recents-link="true"
                                   onClick={() =>
                                     onNavigateToDriveFolder?.(
                                       grp.folderId ? grp.parentFolderId : null
@@ -2560,6 +2572,7 @@ export function DriveView({
                                 return (
                                   <div
                                     key={file.id}
+                                    data-kc-recents-row="true"
                                     onClick={() => setActiveItemId(rowKey)}
                                     className="group grid grid-cols-12 h-[42px] items-center px-2 border-b border-[#1A1A1A] hover:bg-[#1C1C1C]"
                                   >
@@ -2569,7 +2582,10 @@ export function DriveView({
                                         onClick={() => onPreviewFile(file, visibleFiles)}
                                         className="flex items-center gap-2.5 w-full text-left"
                                       >
-                                        <span className="w-[22px] h-[22px] rounded-[3px] overflow-hidden shrink-0 bg-[#1B1B1B] flex items-center justify-center">
+                                        <span
+                                          data-kc-recents-icon="true"
+                                          className="w-[22px] h-[22px] rounded-[3px] overflow-hidden shrink-0 bg-[#1B1B1B] flex items-center justify-center"
+                                        >
                                           <ThumbnailPreview file={file} small />
                                         </span>
                                         <span className="text-[13.5px] text-[#F2F2F2] truncate">

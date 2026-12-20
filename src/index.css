@@ -589,3 +589,205 @@
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14) !important;
 }
 
+/* ---- Device centre (Light Mode matching reference screenshot) ---- */
+:root[data-theme="light"] [data-kc-storage-banner] {
+  background-color: #fef3c7 !important;
+  border-color: #f3e09f !important;
+  color: #111827 !important;
+}
+
+:root[data-theme="light"] [data-kc-storage-banner-icon] {
+  color: #d97706 !important;
+}
+
+:root[data-theme="light"] [data-kc-storage-banner-sub] {
+  color: #374151 !important;
+}
+
+:root[data-theme="light"] [data-kc-storage-banner-link] {
+  color: #1d63ed !important;
+}
+
+:root[data-theme="light"] [data-kc-storage-banner-link]:hover {
+  color: #174ea6 !important;
+}
+
+:root[data-theme="light"] [data-kc-storage-banner-close] {
+  color: #1f2937 !important;
+}
+
+:root[data-theme="light"] [data-kc-storage-banner-close]:hover {
+  background-color: rgba(17, 24, 39, 0.08) !important;
+  color: #111827 !important;
+}
+
+:root[data-theme="light"] [data-kc-device-status-pill][data-status="active"] {
+  background-color: #bdf0e4 !important;
+  color: #0f3d36 !important;
+}
+
+:root[data-theme="light"] [data-kc-device-status-pill][data-status="active"]:hover {
+  background-color: #a8e8d8 !important;
+}
+
+:root[data-theme="light"] [data-kc-device-status-pill][data-status="attention"] {
+  background-color: #fee2e2 !important;
+  color: #b91c1c !important;
+}
+
+:root[data-theme="light"] [data-kc-device-status-pill][data-status="all"],
+:root[data-theme="light"] [data-kc-device-status-pill][data-status="disconnected"] {
+  background-color: #eceef1 !important;
+  color: #1f2937 !important;
+}
+
+:root[data-theme="light"] [data-kc-device-graphic] svg {
+  color: #1f2937 !important;
+}
+
+:root[data-theme="light"] [data-kc-device-graphic] [data-kc-phone-body] {
+  fill: #1f2937 !important;
+}
+
+:root[data-theme="light"] [data-kc-device-graphic] [data-kc-phone-screen] {
+  fill: #ffffff !important;
+}
+
+:root[data-theme="light"] [data-kc-device-graphic] [data-kc-phone-stroke] {
+  stroke: #1f2937 !important;
+}
+
+:root[data-theme="light"] [data-kc-device-row] {
+  border-color: #eceef1 !important;
+}
+
+:root[data-theme="light"] [data-kc-device-row]:not([aria-selected="true"]):hover {
+  background-color: #f5f6f8 !important;
+}
+
+:root[data-theme="light"] [data-kc-device-row][aria-selected="true"] {
+  background-color: #fef2f2 !important;
+}
+
+:root[data-theme="light"] [data-kc-attention-badge] {
+  color: #dc2626 !important;
+}
+
+:root[data-theme="light"] [data-kc-info-dot] {
+  background-color: #5f6672 !important;
+  color: #ffffff !important;
+}
+
+:root[data-theme="light"] [data-kc-info-dot]:hover {
+  background-color: #374151 !important;
+}
+
+/* ---- Recents view (Light Mode matching reference screenshot) ---- */
+:root[data-theme="light"] [data-kc-recents-head] {
+  border-color: #e5e7eb !important;
+  color: #5f6672 !important;
+}
+
+:root[data-theme="light"] [data-kc-recents-day] {
+  color: #5f6672 !important;
+  border-bottom: 1px solid #eceef1 !important;
+  padding-bottom: 8px;
+}
+
+:root[data-theme="light"] [data-kc-recents-row] {
+  border-color: #eceef1 !important;
+}
+
+:root[data-theme="light"] [data-kc-recents-row]:hover {
+  background-color: #f5f6f8 !important;
+}
+
+:root[data-theme="light"] [data-kc-recents-link] {
+  color: #1d63ed !important;
+  text-decoration: underline !important;
+  text-underline-offset: 2px;
+}
+
+:root[data-theme="light"] [data-kc-recents-link]:hover {
+  color: #174ea6 !important;
+}
+
+:root[data-theme="light"] [data-kc-recents-icon],
+:root[data-theme="light"] [data-kc-recents-icon] > div {
+  background-color: transparent !important;
+}
+
+/* ---- Centered Dark Ambient AuthScreen (preserved regardless of Light/Dark mode) ---- */
+[data-kc-auth] {
+  background-color: #121213 !important;
+  background-image:
+    radial-gradient(ellipse 68% 58% at 14% 26%, rgba(92, 42, 34, 0.42), transparent 70%),
+    radial-gradient(ellipse 56% 52% at 6% 88%, rgba(84, 30, 34, 0.38), transparent 68%),
+    radial-gradient(ellipse 50% 45% at 88% 12%, rgba(56, 36, 36, 0.24), transparent 70%),
+    linear-gradient(180deg, #1b1718 0%, #161415 55%, #121213 100%) !important;
+  color: #f3f3f3 !important;
+}
+
+[data-kc-auth] [data-kc-auth-card] {
+  background-color: #141415 !important;
+  border-color: rgba(255, 255, 255, 0.06) !important;
+}
+
+[data-kc-auth] h1,
+[data-kc-auth] label,
+[data-kc-auth] header button,
+[data-kc-auth] header span,
+[data-kc-auth] [class~="text-white"],
+[data-kc-auth] [class~="hover:text-white"]:hover {
+  color: #ffffff !important;
+}
+
+[data-kc-auth] [class~="text-[#C8C8D0]"] {
+  color: #c8c8d0 !important;
+}
+
+[data-kc-auth] [class~="text-[#9A9AA3]"] {
+  color: #9a9aa3 !important;
+}
+
+[data-kc-auth] [class~="text-[#E5E5E5]"] {
+  color: #e5e5e5 !important;
+}
+
+[data-kc-auth] [data-kc-auth-check="checked"] svg {
+  color: #111111 !important;
+}
+
+[data-kc-auth] [data-kc-auth-input] {
+  background-color: #19191b !important;
+  border: 1px solid #3f3f46 !important;
+  color: #ffffff !important;
+}
+
+[data-kc-auth] [data-kc-auth-input]::placeholder {
+  color: #8a8a93 !important;
+}
+
+[data-kc-auth] [data-kc-auth-input]:focus {
+  border-color: #e5e5e5 !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+}
+
+[data-kc-auth] [data-kc-auth-check="checked"] {
+  background-color: #ffffff !important;
+  border-color: #ffffff !important;
+}
+
+[data-kc-auth] [data-kc-auth-check="unchecked"] {
+  background-color: transparent !important;
+  border-color: #6e6e77 !important;
+}
+
+[data-kc-auth] [data-kc-auth-submit] {
+  background-color: #ffffff !important;
+  color: #111111 !important;
+}
+
+[data-kc-auth] [data-kc-auth-submit]:hover {
+  background-color: #e8e8eb !important;
+}

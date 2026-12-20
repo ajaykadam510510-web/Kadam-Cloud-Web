@@ -321,6 +321,7 @@ export function TopHeader({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              data-kc-primary-btn="true"
               onClick={onCompactAddBackup}
               title="Add backup"
               aria-label="Add backup"
@@ -330,6 +331,7 @@ export function TopHeader({
             </button>
             <button
               type="button"
+              data-kc-secondary-btn="true"
               onClick={onCompactAddSync}
               title="Add sync"
               aria-label="Add sync"

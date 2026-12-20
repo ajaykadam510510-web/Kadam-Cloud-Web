@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, X } from 'lucide-react';
 import {
   Album,
   AppPage,
@@ -178,6 +179,7 @@ export default function App() {
   } | null>(null);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [languageModalOpen, setLanguageModalOpen] = useState(false);
+  const [quotaWarningDismissed, setQuotaWarningDismissed] = useState(false);
 
   const loadWorkspace = useCallback(async (userId: string) => {
     setWorkspaceLoading(true);
@@ -383,6 +385,14 @@ export default function App() {
         .reduce((sum, f) => sum + f.sizeBytes, 0),
     [files, folderMap]
   );
+
+  const storageLimitBytes = profile?.storageLimitBytes || 20 * 1024 * 1024 * 1024;
+  const showStorageWarning =
+    !quotaWarningDismissed &&
+    storageLimitBytes > 0 &&
+    usedBytes / storageLimitBytes >= 0.85 &&
+    activePage !== 'settings' &&
+    activePage !== 'home';
 
   const trashedCount = useMemo(
     () =>
@@ -992,6 +1002,52 @@ export default function App() {
             >
               Dismiss
             </button>
+          </div>
+        )}
+
+        {showStorageWarning && (
+          <div
+            data-kc-storage-banner="true"
+            role="status"
+            className="w-full px-4 md:px-6 py-3 flex items-center justify-between gap-4 border-b shrink-0 bg-[#2B2413] border-[#4A3B19] text-[#F3F3F3]"
+          >
+            <div className="flex items-start gap-3 min-w-0">
+              <AlertCircle
+                size={18}
+                className="shrink-0 mt-0.5 text-[#F59E0B]"
+                data-kc-storage-banner-icon="true"
+              />
+              <div className="min-w-0">
+                <p className="text-[13.5px] font-semibold leading-tight">
+                  Your storage is almost full
+                </p>
+                <p
+                  data-kc-storage-banner-sub="true"
+                  className="text-[12.5px] text-[#D4C7A3] mt-0.5 leading-snug"
+                >
+                  To keep uploading files, upgrade to get more storage
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-4 shrink-0">
+              <button
+                type="button"
+                data-kc-storage-banner-link="true"
+                onClick={() => setUpgradeOpen(true)}
+                className="text-[13px] font-semibold underline underline-offset-2 text-[#60A5FA] hover:text-[#93C5FD] whitespace-nowrap transition-colors"
+              >
+                Upgrade now
+              </button>
+              <button
+                type="button"
+                data-kc-storage-banner-close="true"
+                onClick={() => setQuotaWarningDismissed(true)}
+                aria-label="Dismiss storage warning"
+                className="p-1 rounded text-[#D4D4D4] hover:text-white transition-colors"
+              >
+                <X size={18} />
+              </button>
+            </div>
           </div>
         )}
 
