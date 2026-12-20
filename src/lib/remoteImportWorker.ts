@@ -663,6 +663,26 @@ export class RemoteImportWorker {
           : rawContentType;
       const mimeCheck = validateMimeAndExtensionForImport(contentType, fileName);
       if (!mimeCheck.ok) {
+        if (
+          rawContentType.startsWith('text/html') ||
+          rawContentType.startsWith('application/xhtml')
+        ) {
+          const finalHost = opened.finalUrl.hostname.toLowerCase();
+          let hint = ' Paste a direct file link.';
+          if (finalHost.includes('dropbox.com') && opened.finalUrl.searchParams.get('dl') !== '1') {
+            hint = ' For Dropbox links, change "dl=0" to "dl=1" for a direct download.';
+          } else if (finalHost === 'github.com' && opened.finalUrl.pathname.includes('/blob/')) {
+            hint = ' For GitHub files, click "Raw" and paste that direct link.';
+          } else if (finalHost === 'drive.google.com') {
+            hint =
+              ' Google Drive viewer links return a web page (or virus-scan confirmation) instead of the raw file.';
+          }
+          return {
+            ok: false,
+            status: 400,
+            error: `This URL returns a web page instead of a direct downloadable file (${finalHost}, HTTP ${opened.statusCode}, ${rawContentType}).${hint}`,
+          };
+        }
         return { ok: false, status: 400, error: mimeCheck.error };
       }
 
