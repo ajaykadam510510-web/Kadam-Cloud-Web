@@ -145,3 +145,77 @@
 :root[data-theme="light"] select {
   color-scheme: light;
 }
+
+
+/* Contrast fixes for the existing Drive/Media components in Light mode. */
+:root[data-theme="light"] [class~="text-[#A3A3A3]"],
+:root[data-theme="light"] [class~="text-[#A0A0A0]"],
+:root[data-theme="light"] [class~="text-[#9E9E9E]"],
+:root[data-theme="light"] [class~="text-[#9A9A9A]"],
+:root[data-theme="light"] [class~="text-[#969696]"],
+:root[data-theme="light"] [class~="text-[#929292]"],
+:root[data-theme="light"] [class~="text-[#8E8E8E]"],
+:root[data-theme="light"] [class~="text-[#8A8A8A]"],
+:root[data-theme="light"] [class~="text-[#888888]"],
+:root[data-theme="light"] [class~="text-[#808080]"],
+:root[data-theme="light"] [class~="text-[#737373]"],
+:root[data-theme="light"] [class~="text-[#666666]"],
+:root[data-theme="light"] [class~="text-[#666]"],
+:root[data-theme="light"] [class~="text-[#B0B0B0]"],
+:root[data-theme="light"] [class~="text-[#C8C8C8]"],
+:root[data-theme="light"] [class~="text-[#D4D4D4]"],
+:root[data-theme="light"] [class~="text-[#CFCFCF]"],
+:root[data-theme="light"] [class~="text-[#E5E5E5]"],
+:root[data-theme="light"] [class~="text-[#EAEAEA]"],
+:root[data-theme="light"] [class~="text-[#F3F3F3]"],
+:root[data-theme="light"] [class~="text-white"] {
+  color: #27313d !important;
+}
+
+:root[data-theme="light"] [class~="placeholder:text-[#737373]"]::placeholder,
+:root[data-theme="light"] [class~="placeholder:text-[#8A8A8A]"]::placeholder {
+  color: #687384 !important;
+  opacity: 1;
+}
+
+:root[data-theme="light"] [class~="bg-[#141414]"],
+:root[data-theme="light"] [class~="bg-[#161616]"],
+:root[data-theme="light"] [class~="bg-[#171717]"],
+:root[data-theme="light"] [class~="bg-[#181818]"],
+:root[data-theme="light"] [class~="bg-[#191919]"],
+:root[data-theme="light"] [class~="bg-[#1A1A1A]"],
+:root[data-theme="light"] [class~="bg-[#1B1B1B]"],
+:root[data-theme="light"] [class~="bg-[#1E1E1E]"],
+:root[data-theme="light"] [class~="bg-[#202020]"],
+:root[data-theme="light"] [class~="bg-[#222222]"],
+:root[data-theme="light"] [class~="bg-[#242424]"],
+:root[data-theme="light"] [class~="bg-[#262626]"],
+:root[data-theme="light"] [class~="bg-[#282828]"],
+:root[data-theme="light"] [class~="bg-[#2A2A2A]"],
+:root[data-theme="light"] [class~="bg-[#2B2B2B]"],
+:root[data-theme="light"] [class~="bg-[#2C2C2C]"],
+:root[data-theme="light"] [class~="bg-[#2E2E2E]"],
+:root[data-theme="light"] [class~="bg-[#303030]"],
+:root[data-theme="light"] [class~="bg-[#333333]"],
+:root[data-theme="light"] [class~="bg-[#363636]"],
+:root[data-theme="light"] [class~="bg-[#383838]"],
+:root[data-theme="light"] [class~="bg-[#3A3A3A]"],
+:root[data-theme="light"] [class~="bg-[#3C3C3C]"],
+:root[data-theme="light"] [class~="bg-[#404040]"],
+:root[data-theme="light"] [class~="bg-[#454545]"],
+:root[data-theme="light"] [class~="bg-[#4A4A4A]"] {
+  background-color: #f0f2f5 !important;
+}
+
+:root[data-theme="light"] [class~="border-[#262626]"],
+:root[data-theme="light"] [class~="border-[#272727]"],
+:root[data-theme="light"] [class~="border-[#282828]"],
+:root[data-theme="light"] [class~="border-[#2A2A2A]"],
+:root[data-theme="light"] [class~="border-[#2C2C2C]"],
+:root[data-theme="light"] [class~="border-[#2E2E2E]"],
+:root[data-theme="light"] [class~="border-[#303030]"],
+:root[data-theme="light"] [class~="border-[#383838]"] {
+  border-color: #dce1e8 !important;
+}
+
+/* Keep the branded navigation rail dark; Light mode applies to the workspace. */
