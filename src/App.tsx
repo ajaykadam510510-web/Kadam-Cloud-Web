@@ -13,6 +13,7 @@ import {
   ViewMode,
 } from './types/cloud';
 import { cloudClient } from './lib/cloudClient';
+import { applyAppearance } from './lib/appearance';
 import { isPrivatePreviewOrigin } from './lib/shareUrl';
 import { AuthScreen } from './components/AuthScreen';
 import { PublicShareView } from './components/PublicShareView';
@@ -94,6 +95,10 @@ export default function App() {
     missingVars: ['SUPABASE_URL', 'SUPABASE_ANON_KEY'],
   });
   const [profile, setProfile] = useState<UserProfile | null>(null);
+
+  useEffect(() => {
+    return applyAppearance(profile?.preferences?.appearance ?? 'system');
+  }, [profile?.preferences?.appearance]);
 
   const [activePage, setActivePage] = useState<AppPage>('drive');
   const [mediaTab, setMediaTab] = useState<'timeline' | 'albums' | 'playlists'>('timeline');
