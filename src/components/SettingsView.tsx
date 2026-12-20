@@ -365,7 +365,7 @@ export function SettingsSidebar({
   };
 
   return (
-    <aside className="hidden md:flex flex-col w-[244px] h-full bg-[#1E1E1E] border-r border-[#2A2A2A] shrink-0 relative select-none">
+    <aside data-kc-sidebar="true" className="hidden md:flex flex-col w-[244px] h-full bg-[#1E1E1E] border-r border-[#2A2A2A] shrink-0 relative select-none">
       <div className="h-[60px] px-4 flex items-center gap-3 shrink-0">
         <button
           type="button"
