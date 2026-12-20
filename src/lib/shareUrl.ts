@@ -1,4 +1,4 @@
-import { SharedLink } from '../types/cloud';
+import type { SharedLink } from '../types/cloud.ts';
 
 export function isPrivatePreviewOrigin(originOrHost?: string): boolean {
   const host = (

@@ -1,4 +1,4 @@
-import { FileCategory } from '../types/cloud';
+import type { FileCategory } from '../types/cloud.ts';
 
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
