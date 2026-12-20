@@ -38,6 +38,7 @@ import { formatBytes, formatDateTime, setAppDateFormatMode, setAppLanguageMode }
 import { getLanguageOption, INTERNATIONAL_LANGUAGES, trLabel } from '../lib/i18n';
 import { LanguageModal } from './LanguageModal';
 import { cloudClient } from '../lib/cloudClient';
+import { applyAppearance } from '../lib/appearance';
 import {
   buildFolderMap,
   isFileEffectivelyTrashed,
@@ -653,6 +654,8 @@ export function SettingsView({
   const [aboutSheetOpen, setAboutSheetOpen] = useState(false);
   const [supportSheetOpen, setSupportSheetOpen] = useState(false);
   const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
+
+  useEffect(() => applyAppearance(appearance), [appearance]);
 
   useEffect(() => {
     if (profile.preferences?.language) {
