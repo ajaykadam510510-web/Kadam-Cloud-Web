@@ -224,3 +224,18 @@
 :root[data-theme="light"] [data-kc-sidebar] [class~="border-[#2A2A2A]"] {
   border-color: #e5e7eb !important;
 }
+
+
+/* Drive file/folder names and hover affordance in Light Mode only. */
+:root[data-theme="light"] [data-select-key] {
+  color: #000000;
+}
+:root[data-theme="light"] [data-select-key] .text-white {
+  color: #111111 !important;
+}
+:root[data-theme="light"] [data-select-key]:not([aria-selected="true"]):hover {
+  background-color: #f1f2f4 !important;
+}
+:root[data-theme="light"] [data-select-key]:hover .text-white {
+  color: #111111 !important;
+}
