@@ -647,9 +647,20 @@ export class RemoteImportWorker {
         };
       }
 
-      const contentType = normalizeMimeType(headerToString(opened.headers['content-type']));
+      const rawContentType = normalizeMimeType(headerToString(opened.headers['content-type']));
       const contentDisposition = headerToString(opened.headers['content-disposition']);
-      const fileName = extractFileNameFromResponse(opened.finalUrl, contentDisposition, contentType);
+      const fileName = extractFileNameFromResponse(opened.finalUrl, contentDisposition, rawContentType);
+      const isAttachment = Boolean(contentDisposition && /^\s*attachment\b/i.test(contentDisposition));
+      const hasSafeExtension = Boolean(
+        path.extname(fileName) &&
+          validateMimeAndExtensionForImport('application/octet-stream', fileName).ok
+      );
+      const contentType =
+        (rawContentType.startsWith('text/html') || rawContentType.startsWith('application/xhtml')) &&
+        isAttachment &&
+        hasSafeExtension
+          ? 'application/octet-stream'
+          : rawContentType;
       const mimeCheck = validateMimeAndExtensionForImport(contentType, fileName);
       if (!mimeCheck.ok) {
         return { ok: false, status: 400, error: mimeCheck.error };
