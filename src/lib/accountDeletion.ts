@@ -305,6 +305,9 @@ export async function executeAccountDeletion(
     { table: 'user_contacts', ownerCol: 'user_id' },
     { table: 'user_notes', ownerCol: 'user_id' },
     { table: 'user_devices', ownerCol: 'user_id' },
+    // Playlist tables are optional until the feature schema is installed in Supabase.
+    { table: 'playlist_items', ownerCol: 'user_id' },
+    { table: 'playlists', ownerCol: 'user_id' },
     { table: 'contacts', ownerCol: 'user_id' },
     { table: 'notes', ownerCol: 'user_id' },
     { table: 'sync_configs', ownerCol: 'user_id' },
@@ -325,9 +328,7 @@ export async function executeAccountDeletion(
   const requiredTables: Array<{ table: string; ownerCol: string }> = [
     { table: 'shared_links', ownerCol: 'user_id' },
     { table: 'album_items', ownerCol: 'user_id' },
-    { table: 'playlist_items', ownerCol: 'user_id' },
     { table: 'albums', ownerCol: 'user_id' },
-    { table: 'playlists', ownerCol: 'user_id' },
     { table: 'files', ownerCol: 'user_id' },
     { table: 'folders', ownerCol: 'user_id' },
     { table: 'profiles', ownerCol: 'id' },
