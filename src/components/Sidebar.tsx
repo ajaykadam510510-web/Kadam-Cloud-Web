@@ -277,6 +277,7 @@ export function Sidebar({
     const isCollapsedDesktop = !isMobile && collapsed;
     return (
       <aside
+        data-kc-sidebar="true"
         className={`relative flex flex-col h-full bg-[#222324] border-r border-[#2E2E2E] select-none transition-all duration-200 ${
           isCollapsedDesktop ? 'w-[60px]' : 'w-[244px] lg:w-[260px] min-[1600px]:w-[443px]'
         }`}
