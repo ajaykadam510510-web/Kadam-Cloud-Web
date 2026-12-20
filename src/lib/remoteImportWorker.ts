@@ -449,6 +449,7 @@ export class RemoteImportWorker {
   >();
   private readonly queuedJobIds: string[] = [];
   private pumpRunning = false;
+  private cachedBucketLimit: { value: number | null; fetchedAt: number } | null = null;
 
   constructor(options: RemoteImportWorkerOptions) {
     this.supabaseAdmin = options.supabaseAdmin;
@@ -468,6 +469,27 @@ export class RemoteImportWorker {
     this.tusChunkBytes = options.tusChunkBytes ?? DEFAULT_TUS_CHUNK_BYTES;
     this.allowHttpForTesting = options.allowHttpForTesting === true;
     this.hostLookupFn = options.hostLookupFn;
+  }
+
+  private async getEffectiveMaxFileSizeBytes(): Promise<number> {
+    if (!this.supabaseAdmin || typeof this.supabaseAdmin.storage?.getBucket !== 'function') {
+      return this.maxFileSizeBytes;
+    }
+    const now = Date.now();
+    if (this.cachedBucketLimit && now - this.cachedBucketLimit.fetchedAt < 60_000) {
+      return this.cachedBucketLimit.value
+        ? Math.min(this.maxFileSizeBytes, this.cachedBucketLimit.value)
+        : this.maxFileSizeBytes;
+    }
+    try {
+      const { data, error } = await this.supabaseAdmin.storage.getBucket(this.storageBucket);
+      const rawLimit = !error && data ? Number(data.file_size_limit || 0) : 0;
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : null;
+      this.cachedBucketLimit = { value: limit, fetchedAt: now };
+      return limit ? Math.min(this.maxFileSizeBytes, limit) : this.maxFileSizeBytes;
+    } catch {
+      return this.maxFileSizeBytes;
+    }
   }
 
   private getTempFilePath(jobId: string): string {
@@ -687,11 +709,17 @@ export class RemoteImportWorker {
       }
 
       const sizeBytes = parseContentLength(opened.headers);
-      if (sizeBytes !== null && sizeBytes > this.maxFileSizeBytes) {
+      const effectiveLimit = await this.getEffectiveMaxFileSizeBytes();
+      if (sizeBytes !== null && sizeBytes > effectiveLimit) {
+        const limitMb = Math.round(effectiveLimit / (1024 * 1024));
+        const fileMb = Math.round(sizeBytes / (1024 * 1024));
+        const isBucketCap = effectiveLimit < this.maxFileSizeBytes;
         return {
           ok: false,
           status: 400,
-          error: `File exceeds the maximum allowed remote import size (${Math.round(this.maxFileSizeBytes / (1024 * 1024))} MB).`,
+          error: isBucketCap
+            ? `This file (${fileMb} MB) exceeds your Supabase Storage per-file upload limit (${limitMb} MB). Increase it in Supabase Dashboard → Storage → Settings (Free plan is capped at 50 MB per file).`
+            : `File exceeds the maximum allowed remote import size (${limitMb} MB).`,
         };
       }
 
@@ -1363,7 +1391,8 @@ export class RemoteImportWorker {
         throw new Error('Your storage quota is full. Free up space before importing.');
       }
 
-      const effectiveMaxBytes = Math.min(this.maxFileSizeBytes, quota.remainingBytes);
+      const bucketOrEnvMaxBytes = await this.getEffectiveMaxFileSizeBytes();
+      const effectiveMaxBytes = Math.min(bucketOrEnvMaxBytes, quota.remainingBytes);
       await this.ensureTempDir();
       const partPath = this.getTempFilePath(jobId);
 
@@ -1799,6 +1828,15 @@ export class RemoteImportWorker {
 
     if (!createRes.ok) {
       const detail = await createRes.text().catch(() => '');
+      if (
+        createRes.status === 413 ||
+        /maximum size exceeded|exceeded the maximum allowed size|file_size_limit/i.test(detail)
+      ) {
+        const sizeMb = Math.round(params.totalBytes / (1024 * 1024));
+        throw new Error(
+          `This file (${sizeMb} MB) exceeds your Supabase Storage per-file upload limit. Increase the limit in Supabase Dashboard → Storage → Settings (Free plan is capped at 50 MB per file).`
+        );
+      }
       throw new Error(
         sanitizeSupabaseError(
           detail || `Storage upload session failed (${createRes.status}).`,
