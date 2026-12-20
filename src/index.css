@@ -76,14 +76,14 @@
 :root[data-theme="light"] {
   color-scheme: light;
   --kc-page: #f5f7fa;
-  --kc-sidebar: #202329;
+  --kc-sidebar: #ffffff;
   --kc-surface: #ffffff;
   --kc-surface-raised: #f0f3f7;
   --kc-surface-hover: #e7ecf2;
   --kc-border: #d9e0e8;
-  --kc-text: #202833;
-  --kc-text-muted: #526071;
-  --kc-text-subtle: #687789;
+  --kc-text: #111111;
+  --kc-text-muted: #333333;
+  --kc-text-subtle: #666666;
   --kc-input: #ffffff;
   --kc-shadow: 0 12px 36px rgba(25,39,58,.10);
   --kc-focus: #3569d4;
@@ -106,6 +106,15 @@
 }
 :root :focus-visible {
   outline-color: var(--kc-focus);
+}
+/* Light mode: white buttons become neutral grey; colored buttons keep their original colors. */
+:root[data-theme="light"] button[class~="bg-white"],
+:root[data-theme="light"] button[class~="bg-[#FFFFFF]"],
+:root[data-theme="light"] button[class~="bg-[#ffffff]"],
+:root[data-theme="light"] [role="button"][class~="bg-white"],
+:root[data-theme="light"] [role="button"][class~="bg-[#FFFFFF]"],
+:root[data-theme="light"] [role="button"][class~="bg-[#ffffff]"] {
+  background-color: #e5e7eb !important;
 }
 /* In Light mode, remap only neutral dark surfaces.
    Accent, status, and action-button colors remain untouched. */
@@ -152,7 +161,7 @@
 :root[data-theme="light"] [class~="text-[#8E8E8E]"],
 :root[data-theme="light"] [class~="text-[#888888]"],
 :root[data-theme="light"] [class~="text-[#808080]"] {
-  color: var(--kc-text-muted) !important;
+  color: var(--kc-text) !important;
 }
 :root[data-theme="light"] [class~="border-[#262626]"],
 :root[data-theme="light"] [class~="border-[#272727]"],
