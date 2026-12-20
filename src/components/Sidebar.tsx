@@ -290,9 +290,7 @@ export function Sidebar({
               title="Kadam Cloud"
               className="flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D91B23] rounded-full"
             >
-              <span className="w-7 h-7 rounded-full bg-[#D91B23] flex items-center justify-center text-white font-bold text-[15px] shrink-0">
-                K
-              </span>
+              <img src="https://raw.githubusercontent.com/ajaykadam510510-web/Kadam-Cloud/main/public/assets/aistudio/Glossy_White_Cloud-K_Logo_on_Crimson_Waves_3ed9ddec.png" alt="Kadam Cloud" className="w-7 h-7 rounded-[7px] object-cover shrink-0" />
             </button>
             <button
               type="button"
@@ -311,9 +309,7 @@ export function Sidebar({
               onClick={() => handleSelect('drive')}
               className="flex items-center gap-2.5 min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D91B23] rounded"
             >
-              <span className="w-7 h-7 rounded-full bg-[#D91B23] flex items-center justify-center text-white font-bold text-[15px] shrink-0">
-                K
-              </span>
+              <img src="https://raw.githubusercontent.com/ajaykadam510510-web/Kadam-Cloud/main/public/assets/aistudio/Glossy_White_Cloud-K_Logo_on_Crimson_Waves_3ed9ddec.png" alt="Kadam Cloud" className="w-7 h-7 rounded-[7px] object-cover shrink-0" />
               <span className="text-[16px] font-bold text-white tracking-tight whitespace-nowrap truncate">
                 Kadam Cloud
               </span>
@@ -566,9 +562,7 @@ export function Sidebar({
               onClick={() => handleSelect('drive')}
               className="flex items-center gap-2.5 text-left"
             >
-              <span className="w-7 h-7 rounded-full bg-[#D91B23] flex items-center justify-center text-white font-bold text-[14px] shrink-0">
-                K
-              </span>
+              <img src="https://raw.githubusercontent.com/ajaykadam510510-web/Kadam-Cloud/main/public/assets/aistudio/Glossy_White_Cloud-K_Logo_on_Crimson_Waves_3ed9ddec.png" alt="Kadam Cloud" className="w-7 h-7 rounded-[7px] object-cover shrink-0" />
               <span className="text-[16px] font-bold text-white tracking-tight">Kadam Cloud</span>
             </button>
             <button
