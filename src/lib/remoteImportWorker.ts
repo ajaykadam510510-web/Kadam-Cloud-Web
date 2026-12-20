@@ -6,8 +6,9 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { sanitizeSupabaseError } from './errorSanitizer.ts';
+import { isMissingTableOrColumnError, sanitizeSupabaseError } from './errorSanitizer.ts';
 import { detectFileCategory } from './format.ts';
+import { detectRowTrashMetadata } from './trashUtils.ts';
 import {
   buildStorageSlug,
   DEFAULT_MAX_REMOTE_IMPORT_BYTES,
@@ -700,7 +701,7 @@ export class RemoteImportWorker {
 
     const { data, error } = await this.supabaseAdmin
       .from('folders')
-      .select('id, user_id, deleted_at')
+      .select('*')
       .eq('id', folderId)
       .eq('user_id', userId)
       .maybeSingle();
@@ -712,10 +713,11 @@ export class RemoteImportWorker {
         error: sanitizeSupabaseError(error, 'Unable to verify destination folder.'),
       };
     }
-    if (!data || String(data.user_id) !== userId) {
+    const row = data as Record<string, unknown> | null;
+    if (!row || String(row.user_id) !== userId) {
       return { ok: false, status: 404, error: 'Destination folder not found.' };
     }
-    if (data.deleted_at) {
+    if (detectRowTrashMetadata(row).isTrashed) {
       return { ok: false, status: 400, error: 'Cannot import into a folder in the Recycle bin.' };
     }
     return { ok: true };
@@ -727,24 +729,29 @@ export class RemoteImportWorker {
     if (!this.supabaseAdmin) {
       return { ok: false, error: 'Storage quota service is unavailable.' };
     }
+    let limitBytes = 20 * 1024 * 1024 * 1024;
     const { data: prof, error: profErr } = await this.supabaseAdmin
       .from('profiles')
       .select('storage_limit_bytes')
       .eq('id', userId)
       .maybeSingle();
     if (profErr) {
-      return { ok: false, error: sanitizeSupabaseError(profErr, 'Unable to check storage quota.') };
+      if (!isMissingTableOrColumnError(profErr.message || '')) {
+        return { ok: false, error: sanitizeSupabaseError(profErr, 'Unable to check storage quota.') };
+      }
+    } else if (prof?.storage_limit_bytes) {
+      limitBytes = Number(prof.storage_limit_bytes);
     }
-    const limitBytes = Number(prof?.storage_limit_bytes || 20 * 1024 * 1024 * 1024);
 
-    // Paginate files to avoid silent 1,000-row truncation
+    // Paginate files to avoid silent 1,000-row truncation.
+    // Use '*' + detectRowTrashMetadata so both deleted_at and legacy trash column variants work.
     let usedBytes = 0;
     let offset = 0;
     const pageSize = 1000;
     while (true) {
       const { data: rows, error: filesErr } = await this.supabaseAdmin
         .from('files')
-        .select('size_bytes, deleted_at')
+        .select('*')
         .eq('user_id', userId)
         .range(offset, offset + pageSize - 1);
       if (filesErr) {
@@ -753,10 +760,10 @@ export class RemoteImportWorker {
           error: sanitizeSupabaseError(filesErr, 'Unable to calculate storage usage.'),
         };
       }
-      const list = (rows || []) as Array<{ size_bytes?: number; deleted_at?: string | null }>;
+      const list = (rows || []) as Array<Record<string, unknown>>;
       for (const r of list) {
-        if (!r.deleted_at) {
-          usedBytes += Math.max(0, Number(r.size_bytes || 0));
+        if (!detectRowTrashMetadata(r).isTrashed) {
+          usedBytes += Math.max(0, Number(r.size_bytes ?? r.size ?? 0));
         }
       }
       if (list.length < pageSize) break;
@@ -1625,7 +1632,6 @@ export class RemoteImportWorker {
           mime_type: effectiveMimeType,
           size_bytes: actualSize,
           category,
-          is_favorite: false,
         })
         .select('id')
         .single();
