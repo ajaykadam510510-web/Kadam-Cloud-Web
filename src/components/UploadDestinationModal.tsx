@@ -33,6 +33,10 @@ interface UploadDestinationModalProps {
   onClose: () => void;
   onCreateFolder: (name: string, parentId: string | null) => Promise<CloudFolder | void>;
   onConfirmUpload: (files: File[], targetFolderId: string | null) => void;
+  mode?: 'upload' | 'select-folder';
+  titleOverride?: string;
+  confirmLabel?: string;
+  onSelectFolder?: (targetFolderId: string | null) => void;
 }
 
 export function UploadDestinationModal({
@@ -43,6 +47,10 @@ export function UploadDestinationModal({
   onClose,
   onCreateFolder,
   onConfirmUpload,
+  mode = 'upload',
+  titleOverride,
+  confirmLabel,
+  onSelectFolder,
 }: UploadDestinationModalProps) {
   const [navSection, setNavSection] = useState<'drive' | 'frequent'>('drive');
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(initialFolderId);
@@ -113,10 +121,11 @@ export function UploadDestinationModal({
     return parts.length > 0 ? `Cloud drive / ${parts.join(' / ')}` : 'Cloud drive';
   }, [selectedFolderId, folderMap]);
 
-  if (!open || files.length === 0) return null;
+  if (!open || (mode === 'upload' && files.length === 0)) return null;
 
   const titleLabel =
-    files.length === 1 ? `Upload ${files[0].name}` : `Upload ${files.length} files`;
+    titleOverride ||
+    (files.length === 1 ? `Upload ${files[0].name}` : `Upload ${files.length} files`);
 
   const toggleAlwaysPreference = (next: boolean) => {
     setAlwaysUseDropLocation(next);
@@ -258,27 +267,29 @@ export function UploadDestinationModal({
             </div>
           </div>
 
-          <label className="hidden sm:flex items-start gap-2.5 px-5 pt-4 cursor-pointer select-none">
-            <button
-              type="button"
-              role="checkbox"
-              aria-checked={alwaysUseDropLocation}
-              onClick={() => toggleAlwaysPreference(!alwaysUseDropLocation)}
-              className={`mt-0.5 w-4 h-4 rounded-[3px] border flex items-center justify-center shrink-0 transition-colors ${
-                alwaysUseDropLocation
-                  ? 'bg-white border-white text-[#141414]'
-                  : 'border-[#737373] bg-transparent hover:border-[#A3A3A3]'
-              }`}
-            >
-              {alwaysUseDropLocation && <Check size={12} strokeWidth={3} />}
-            </button>
-            <span
-              onClick={() => toggleAlwaysPreference(!alwaysUseDropLocation)}
-              className="text-[12.5px] text-[#CCCCCC] leading-snug"
-            >
-              Always upload to where I drop files
-            </span>
-          </label>
+          {mode === 'upload' && (
+            <label className="hidden sm:flex items-start gap-2.5 px-5 pt-4 cursor-pointer select-none">
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={alwaysUseDropLocation}
+                onClick={() => toggleAlwaysPreference(!alwaysUseDropLocation)}
+                className={`mt-0.5 w-4 h-4 rounded-[3px] border flex items-center justify-center shrink-0 transition-colors ${
+                  alwaysUseDropLocation
+                    ? 'bg-white border-white text-[#141414]'
+                    : 'border-[#737373] bg-transparent hover:border-[#A3A3A3]'
+                }`}
+              >
+                {alwaysUseDropLocation && <Check size={12} strokeWidth={3} />}
+              </button>
+              <span
+                onClick={() => toggleAlwaysPreference(!alwaysUseDropLocation)}
+                className="text-[12.5px] text-[#CCCCCC] leading-snug"
+              >
+                Always upload to where I drop files
+              </span>
+            </label>
+          )}
         </aside>
 
         {/* Right Folder Picker & Footer */}
@@ -439,12 +450,16 @@ export function UploadDestinationModal({
               <button
                 type="button"
                 onClick={() => {
-                  onConfirmUpload(files, selectedFolderId);
+                  if (mode === 'select-folder' && onSelectFolder) {
+                    onSelectFolder(selectedFolderId);
+                  } else {
+                    onConfirmUpload(files, selectedFolderId);
+                  }
                   onClose();
                 }}
                 className="h-[38px] px-6 rounded-[6px] bg-white hover:bg-[#E5E5E5] text-[#141414] text-[13.5px] font-semibold"
               >
-                Upload
+                {confirmLabel || (mode === 'select-folder' ? 'Select folder' : 'Upload')}
               </button>
             </div>
           </div>

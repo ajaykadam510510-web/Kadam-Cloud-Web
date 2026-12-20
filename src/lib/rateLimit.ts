@@ -30,6 +30,13 @@ export function extractClientIp(req: Request): string {
   return raw.replace(/^::ffff:/i, '') || 'unknown';
 }
 
+class MissingRateLimitMigrationError extends Error {
+  constructor() {
+    super('Rate-limit database function is missing.');
+    this.name = 'MissingRateLimitMigrationError';
+  }
+}
+
 export class SupabaseRateLimitStore implements RateLimitStore {
   private readonly adminClient: SupabaseClient;
 
@@ -49,6 +56,14 @@ export class SupabaseRateLimitStore implements RateLimitStore {
     });
 
     if (error) {
+      const msg = `${error.code || ''} ${error.message || ''}`;
+      if (
+        /pgrst202|consume_rate_limit.*does not exist|could not find the function.*consume_rate_limit/i.test(
+          msg
+        )
+      ) {
+        throw new MissingRateLimitMigrationError();
+      }
       throw new Error('Persistent rate limiter backend failed.');
     }
 
@@ -77,7 +92,8 @@ export function createRateLimiter(options: RateLimiterOptions) {
     // Fail closed if persistent store is unavailable rather than silently bypassing rate limits
     if (!store) {
       return res.status(503).json({
-        error: 'Security rate-limit store is unavailable. Apply the security migration.',
+        error:
+          'Server security store is not configured. Check SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in server environment variables.',
       });
     }
 
@@ -101,7 +117,13 @@ export function createRateLimiter(options: RateLimiterOptions) {
       }
 
       return next();
-    } catch {
+    } catch (err) {
+      if (err instanceof MissingRateLimitMigrationError) {
+        return res.status(503).json({
+          error:
+            'Rate-limit database function is missing. Apply the security migration (20261212_02_comprehensive_security_hardening.sql) in Supabase SQL Editor.',
+        });
+      }
       return res.status(503).json({
         error: 'Rate-limiting service unavailable. Please retry shortly.',
       });

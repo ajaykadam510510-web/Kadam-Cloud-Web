@@ -293,3 +293,49 @@ export interface NotificationItem {
   detail: string;
   createdAt: string;
 }
+
+export type RemoteImportStatus =
+  | 'waiting'
+  | 'connecting'
+  | 'downloading'
+  | 'uploading'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface RemoteImportJob {
+  id: string;
+  userId: string;
+  sourceUrl: string;
+  folderId: string | null;
+  fileName: string;
+  mimeType: string;
+  storagePath: string | null;
+  fileId: string | null;
+  totalBytes: number | null;
+  downloadedBytes: number;
+  uploadedBytes: number;
+  transferredBytes: number;
+  remainingBytes: number | null;
+  progressPct: number;
+  speedBytesPerSec: number;
+  etaSeconds: number | null;
+  status: RemoteImportStatus;
+  supportsRange: boolean;
+  errorMessage: string | null;
+  retryCount: number;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface RemoteImportInspectData {
+  valid: true;
+  finalUrl: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number | null;
+  supportsRange: boolean;
+}
+

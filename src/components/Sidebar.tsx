@@ -564,13 +564,14 @@ export function Sidebar({
       {/* Mobile full-screen navigation drawer (< md) */}
       {mobileOpen && (
         <div
+          data-kc-mobile-drawer="true"
           className="fixed inset-0 z-50 md:hidden bg-[#1B1B1B] flex flex-col h-[100dvh] w-full select-none"
           role="dialog"
           aria-modal="true"
           aria-label="Mobile navigation drawer"
         >
           {/* Top Brand Row */}
-          <div className="h-[56px] px-4 flex items-center justify-between shrink-0">
+          <div className="h-[56px] px-4 flex items-center justify-between shrink-0 border-b border-transparent">
             <button
               type="button"
               onClick={() => handleSelect('drive')}
@@ -598,6 +599,8 @@ export function Sidebar({
                   <li key={item.id}>
                     <button
                       type="button"
+                      data-kc-mobile-nav-item="true"
+                      data-kc-nav-active={item.active ? 'true' : undefined}
                       onClick={() => handleSelect(item.id)}
                       className={`relative w-full min-h-[54px] px-5 flex items-center gap-4 text-[16px] text-left transition-colors ${
                         item.active
@@ -608,6 +611,7 @@ export function Sidebar({
                       {item.active && (
                         <span
                           aria-hidden="true"
+                          data-kc-nav-indicator="true"
                           className="absolute left-0 top-0 bottom-0 w-[3.5px] bg-[#D91B23]"
                         />
                       )}
@@ -632,6 +636,8 @@ export function Sidebar({
                   <li key={item.id}>
                     <button
                       type="button"
+                      data-kc-mobile-nav-item="true"
+                      data-kc-nav-active={item.active ? 'true' : undefined}
                       onClick={() => handleSelect(item.id)}
                       className={`relative w-full min-h-[52px] px-5 flex items-center gap-4 text-[16px] text-left transition-colors ${
                         item.active
@@ -642,6 +648,7 @@ export function Sidebar({
                       {item.active && (
                         <span
                           aria-hidden="true"
+                          data-kc-nav-indicator="true"
                           className="absolute left-0 top-0 bottom-0 w-[3.5px] bg-[#D91B23]"
                         />
                       )}
@@ -658,21 +665,30 @@ export function Sidebar({
             </ul>
 
             {/* Compact Storage Row */}
-            <div className="mx-5 mt-4 p-3.5 rounded-[10px] bg-[#222222] border border-[#2E2E2E]">
+            <div
+              data-kc-drawer-quota="true"
+              className="mx-5 mt-4 p-3.5 rounded-[10px] bg-[#222222] border border-[#2E2E2E]"
+            >
               <div className="flex items-center justify-between text-[12.5px] mb-2">
                 <span className="text-[#A3A3A3] font-medium">{profile.planName || 'Free'}</span>
                 <span className="text-white tabular-nums font-medium">
                   {formatBytes(usedBytes)} / {formatBytes(limitBytes)}
                 </span>
               </div>
-              <div className="w-full h-[5px] bg-[#363636] rounded-full overflow-hidden mb-3">
+              <div
+                data-kc-quota-track="true"
+                className="w-full h-[5px] bg-[#363636] rounded-full overflow-hidden mb-3"
+              >
                 <div
+                  data-kc-quota-fill="true"
+                  data-high-usage={pct >= 80 ? 'true' : undefined}
                   className="h-full bg-[#16C79A] rounded-full"
                   style={{ width: `${Math.max(usedBytes > 0 ? 3 : 0, pct)}%` }}
                 />
               </div>
               <button
                 type="button"
+                data-kc-upgrade-outline="true"
                 onClick={() => {
                   onCloseMobile();
                   onOpenUpgrade();
@@ -688,6 +704,7 @@ export function Sidebar({
           <div className="border-t border-[#262626] py-1 shrink-0 pb-[max(10px,env(safe-area-inset-bottom))]">
             <button
               type="button"
+              data-kc-mobile-nav-item="true"
               onClick={() => {
                 onCloseMobile();
                 if (onOpenLanguage) {
@@ -710,6 +727,8 @@ export function Sidebar({
             </button>
             <button
               type="button"
+              data-kc-mobile-nav-item="true"
+              data-kc-nav-active={activePage === 'settings' ? 'true' : undefined}
               onClick={() => handleSelect('settings')}
               className={`relative w-full min-h-[54px] px-5 flex items-center gap-4 text-left transition-colors ${
                 activePage === 'settings'

@@ -270,7 +270,10 @@ export function ProfileView({
                   initials={initials}
                   className="w-14 h-14 text-[18px]"
                 />
-                <span className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-[#242424] border border-[#141414] flex items-center justify-center text-white">
+                <span
+                  data-kc-avatar-badge="true"
+                  className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-[#242424] border border-[#141414] flex items-center justify-center text-white"
+                >
                   <Camera size={12} />
                 </span>
               </button>
@@ -300,6 +303,7 @@ export function ProfileView({
             <div className="flex justify-center mb-6">
               <button
                 type="button"
+                data-kc-upgrade-outline="true"
                 onClick={() => onOpenUpgrade?.()}
                 className="w-full max-w-[260px] h-[42px] rounded-[8px] border border-[#E5E5E5] bg-transparent active:bg-[#242424] text-white text-[14.5px] font-semibold transition-colors"
               >
@@ -315,7 +319,11 @@ export function ProfileView({
                   <p className="text-[15.5px] font-medium text-white leading-snug">
                     {profile.planName || 'Free'}
                   </p>
-                  <p className="text-[13px] text-[#22C55E] tabular-nums mt-0.5">
+                  <p
+                    data-kc-usage-text="true"
+                    data-high-usage={pct >= 80 ? 'true' : undefined}
+                    className="text-[13px] text-[#22C55E] tabular-nums mt-0.5"
+                  >
                     {pct.toFixed(2)}% of {formatBytes(limitBytes)} used
                   </p>
                 </div>
@@ -394,9 +402,10 @@ export function ProfileView({
               </button>
             </div>
 
-            {/* Full-width White Log out Button */}
+            {/* Full-width Log out Button */}
             <button
               type="button"
+              data-kc-primary-btn="true"
               onClick={() => onSignOut?.()}
               className="mt-6 w-full h-[46px] rounded-[8px] bg-white active:bg-[#E5E5E5] text-[#141414] text-[15px] font-semibold transition-colors"
             >
@@ -432,6 +441,7 @@ export function ProfileView({
             </div>
             <button
               type="submit"
+              data-kc-primary-btn="true"
               disabled={saving || !fullName.trim()}
               className="w-full h-[46px] rounded-[8px] bg-white active:bg-[#E5E5E5] disabled:opacity-50 text-[#141414] text-[15px] font-semibold"
             >
@@ -530,6 +540,7 @@ export function ProfileView({
 
             <button
               type="submit"
+              data-kc-primary-btn="true"
               disabled={pwLoading}
               className="mt-2 w-full h-[46px] rounded-[8px] bg-white active:bg-[#E5E5E5] disabled:opacity-50 text-[#141414] text-[15px] font-semibold"
             >
@@ -606,6 +617,7 @@ export function ProfileView({
 
             <button
               type="submit"
+              data-kc-primary-btn="true"
               disabled={emailLoading || !newEmail.trim() || !currentPasswordForEmail}
               className="mt-2 w-full h-[46px] rounded-[8px] bg-white active:bg-[#E5E5E5] disabled:opacity-50 text-[#141414] text-[15px] font-semibold"
             >
@@ -667,6 +679,7 @@ export function ProfileView({
             <div className="space-y-2.5 pt-2">
               <button
                 type="button"
+                data-kc-primary-btn="true"
                 disabled={
                   deletingAccount ||
                   !deletePassword ||
@@ -679,6 +692,7 @@ export function ProfileView({
               </button>
               <button
                 type="button"
+                data-kc-secondary-btn="true"
                 onClick={() => setMobileSubView('root')}
                 className="w-full h-[46px] rounded-[8px] bg-[#262626] active:bg-[#323232] text-white text-[15px] font-semibold"
               >

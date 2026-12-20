@@ -717,6 +717,54 @@
   background-color: transparent !important;
 }
 
+/* ---- Mobile Navigation Drawer & Account (Light Mode matching reference screenshots) ---- */
+:root[data-theme="light"] [data-kc-mobile-drawer] {
+  background-color: #ffffff !important;
+  color: #111827 !important;
+}
+
+:root[data-theme="light"] [data-kc-mobile-drawer] > div:first-child {
+  border-color: #e5e7eb !important;
+}
+
+:root[data-theme="light"] [data-kc-mobile-drawer] [data-kc-mobile-nav-item] {
+  background-color: transparent !important;
+  color: #1f2937 !important;
+}
+
+:root[data-theme="light"] [data-kc-mobile-drawer] [data-kc-mobile-nav-item]:active {
+  background-color: #f3f4f6 !important;
+}
+
+:root[data-theme="light"] [data-kc-mobile-drawer] [data-kc-mobile-nav-item][data-kc-nav-active="true"] {
+  background-color: #f8f9fa !important;
+  color: #111827 !important;
+  font-weight: 600 !important;
+}
+
+:root[data-theme="light"] [data-kc-mobile-drawer] [data-kc-mobile-nav-item][data-kc-nav-active="true"] svg {
+  color: #111827 !important;
+}
+
+:root[data-theme="light"] [data-kc-mobile-drawer] [data-kc-mobile-nav-item] svg {
+  color: #374151 !important;
+}
+
+:root[data-theme="light"] [data-kc-mobile-drawer] [data-kc-nav-indicator] {
+  background-color: #d91b23 !important;
+}
+
+:root[data-theme="light"] [data-kc-drawer-quota] {
+  background-color: #f4f5f6 !important;
+  border-color: #e5e7eb !important;
+}
+
+:root[data-theme="light"] [data-kc-avatar-badge] {
+  background-color: #ffffff !important;
+  border-color: #d1d5db !important;
+  color: #1f2937 !important;
+}
+
 /* ---- Centered Dark Ambient AuthScreen (preserved regardless of Light/Dark mode) ---- */
 [data-kc-auth] {
   background-color: #121213 !important;

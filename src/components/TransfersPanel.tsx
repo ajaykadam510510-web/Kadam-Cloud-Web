@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
   ArrowUp,
   ArrowUpCircle,
   CheckCircle2,
@@ -9,12 +10,13 @@ import {
   Maximize2,
   Minimize2,
   Pause,
+  Play,
   RefreshCw,
   X,
 } from 'lucide-react';
-import { formatBytes } from '../lib/format';
+import { formatBytes, detectFileCategory } from '../lib/format';
+import { RemoteImportJob, RemoteImportStatus } from '../types/cloud';
 import { FileTypeIcon } from './FileIcon';
-import { detectFileCategory } from '../lib/format';
 
 export interface TransferQueueItem {
   id: string;
@@ -30,6 +32,7 @@ export interface TransferQueueItem {
 
 interface TransfersPanelProps {
   queue: TransferQueueItem[];
+  remoteJobs?: RemoteImportJob[];
   minimized: boolean;
   expandedModal: boolean;
   onToggleMinimized: () => void;
@@ -37,6 +40,49 @@ interface TransfersPanelProps {
   onRetryItem: (id: string) => void;
   onCancelAll: () => void;
   onCloseDrawer: () => void;
+  onPauseRemoteJob?: (id: string) => void;
+  onResumeRemoteJob?: (id: string) => void;
+  onCancelRemoteJob?: (id: string) => void;
+  onRetryRemoteJob?: (id: string) => void;
+}
+
+function formatSpeed(bytesPerSec: number): string {
+  if (!bytesPerSec || bytesPerSec <= 0) return '';
+  return `${formatBytes(Math.round(bytesPerSec))}/s`;
+}
+
+function formatEta(etaSeconds: number | null): string {
+  if (etaSeconds === null || !Number.isFinite(etaSeconds) || etaSeconds < 0) return '';
+  if (etaSeconds < 60) return `${Math.ceil(etaSeconds)}s left`;
+  const mins = Math.floor(etaSeconds / 60);
+  const secs = Math.floor(etaSeconds % 60);
+  if (mins < 60) return secs > 0 ? `${mins}m ${secs}s left` : `${mins}m left`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return `${hrs}h ${remMins}m left`;
+}
+
+function formatRemoteStatus(status: RemoteImportStatus): string {
+  switch (status) {
+    case 'waiting':
+      return 'Waiting';
+    case 'connecting':
+      return 'Connecting';
+    case 'downloading':
+      return 'Downloading';
+    case 'uploading':
+      return 'Uploading';
+    case 'paused':
+      return 'Paused';
+    case 'completed':
+      return 'Completed';
+    case 'failed':
+      return 'Failed';
+    case 'cancelled':
+      return 'Cancelled';
+    default:
+      return status;
+  }
 }
 
 function EmptyTransfersGraphic() {
@@ -57,6 +103,7 @@ function EmptyTransfersGraphic() {
 
 export function TransfersPanel({
   queue,
+  remoteJobs = [],
   minimized,
   expandedModal,
   onToggleMinimized,
@@ -64,22 +111,53 @@ export function TransfersPanel({
   onRetryItem,
   onCancelAll,
   onCloseDrawer,
+  onPauseRemoteJob,
+  onResumeRemoteJob,
+  onCancelRemoteJob,
+  onRetryRemoteJob,
 }: TransfersPanelProps) {
   const [activeTab, setActiveTab] = useState<'transfers' | 'completed'>('transfers');
 
-  if (queue.length === 0 && !expandedModal) return null;
+  if (queue.length === 0 && remoteJobs.length === 0 && !expandedModal) return null;
 
-  const activeItems = queue.filter((q) => q.status === 'uploading' || q.status === 'error');
-  const completedItems = queue.filter((q) => q.status === 'success');
+  const activeUploads = queue.filter((q) => q.status === 'uploading' || q.status === 'error');
+  const completedUploads = queue.filter((q) => q.status === 'success');
   const uploadingCount = queue.filter((q) => q.status === 'uploading').length;
 
-  const totalLoadedBytes = activeItems.reduce(
-    (sum, item) => sum + (item.status === 'uploading' ? item.loadedBytes : 0),
-    0
-  );
-  const totalActiveBytes = activeItems.reduce((sum, item) => sum + item.sizeBytes, 0);
+  const activeRemoteJobs = remoteJobs.filter((j) => j.status !== 'completed');
+  const runningRemoteCount = remoteJobs.filter(
+    (j) =>
+      j.status === 'waiting' ||
+      j.status === 'connecting' ||
+      j.status === 'downloading' ||
+      j.status === 'uploading'
+  ).length;
+  const completedRemoteJobs = remoteJobs.filter((j) => j.status === 'completed');
 
-  const visibleItems = activeTab === 'transfers' ? activeItems : completedItems;
+  const activeCountTotal = activeUploads.length + activeRemoteJobs.length;
+  const completedCountTotal = completedUploads.length + completedRemoteJobs.length;
+  const inFlightCount = uploadingCount + runningRemoteCount;
+
+  const totalLoadedBytes =
+    activeUploads.reduce((sum, item) => sum + (item.status === 'uploading' ? item.loadedBytes : 0), 0) +
+    activeRemoteJobs.reduce(
+      (sum, job) =>
+        sum +
+        (job.status === 'uploading'
+          ? job.uploadedBytes
+          : job.status === 'downloading' || job.status === 'paused'
+            ? job.downloadedBytes
+            : 0),
+      0
+    );
+
+  const totalActiveBytes =
+    activeUploads.reduce((sum, item) => sum + item.sizeBytes, 0) +
+    activeRemoteJobs.reduce((sum, job) => sum + (job.totalBytes || 0), 0);
+
+  const visibleUploads = activeTab === 'transfers' ? activeUploads : completedUploads;
+  const visibleRemoteJobs = activeTab === 'transfers' ? activeRemoteJobs : completedRemoteJobs;
+  const visibleTotal = visibleUploads.length + visibleRemoteJobs.length;
 
   const renderItemRow = (item: TransferQueueItem) => {
     const category = detectFileCategory(item.file.type || '', item.name);
@@ -143,6 +221,166 @@ export function TransfersPanel({
     );
   };
 
+  const renderRemoteJobRow = (job: RemoteImportJob) => {
+    const category = detectFileCategory(job.mimeType || '', job.fileName);
+    const isRunning =
+      job.status === 'waiting' ||
+      job.status === 'connecting' ||
+      job.status === 'downloading' ||
+      job.status === 'uploading';
+    const isPaused = job.status === 'paused';
+    const isFailed = job.status === 'failed';
+    const isCancelled = job.status === 'cancelled';
+    const isCompleted = job.status === 'completed';
+
+    const currentBytes =
+      job.status === 'uploading'
+        ? job.uploadedBytes
+        : job.status === 'completed'
+          ? job.totalBytes ?? job.uploadedBytes
+          : job.downloadedBytes;
+
+    const sizeLabel =
+      job.totalBytes !== null
+        ? `${formatBytes(currentBytes)} / ${formatBytes(job.totalBytes)}`
+        : formatBytes(currentBytes);
+
+    const speedLabel = isRunning ? formatSpeed(job.speedBytesPerSec) : '';
+    const etaLabel = isRunning ? formatEta(job.etaSeconds) : '';
+    const remainingLabel =
+      !isCompleted && job.remainingBytes !== null && job.totalBytes !== null
+        ? `${formatBytes(job.remainingBytes)} remaining`
+        : '';
+
+    const displayPct = isCompleted ? 100 : job.progressPct;
+    const barColor = isCompleted
+      ? 'bg-[#22C55E]'
+      : isPaused
+        ? 'bg-[#F59E0B]'
+        : 'bg-[#EE3237]';
+
+    return (
+      <div key={`remote-${job.id}`} className="px-4 py-2.5 border-b border-[#282828] space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <ArrowDown
+              size={14}
+              className={
+                isFailed || isCancelled
+                  ? 'text-[#F87171] shrink-0'
+                  : isCompleted
+                    ? 'text-[#22C55E] shrink-0'
+                    : isPaused
+                      ? 'text-[#F59E0B] shrink-0'
+                      : 'text-[#38BDF8] shrink-0'
+              }
+            />
+            <FileTypeIcon category={category} name={job.fileName} size={18} />
+            <span className="text-[13px] font-medium text-white truncate" title={job.fileName}>
+              {job.fileName}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span
+              className={`text-[11px] font-semibold px-1.5 py-0.5 rounded-[4px] ${
+                isCompleted
+                  ? 'bg-[#22C55E]/15 text-[#4ADE80]'
+                  : isFailed || isCancelled
+                    ? 'bg-[#EF4444]/15 text-[#FCA5A5]'
+                    : isPaused
+                      ? 'bg-[#F59E0B]/15 text-[#FCD34D]'
+                      : 'bg-[#38BDF8]/15 text-[#7DD3FC]'
+              }`}
+            >
+              {formatRemoteStatus(job.status)}
+            </span>
+
+            {isRunning && onPauseRemoteJob && (
+              <button
+                type="button"
+                onClick={() => onPauseRemoteJob(job.id)}
+                title="Pause import"
+                aria-label={`Pause importing ${job.fileName}`}
+                className="p-1 rounded text-[#CCCCCC] hover:text-white hover:bg-[#323232]"
+              >
+                <Pause size={12} />
+              </button>
+            )}
+
+            {isPaused && onResumeRemoteJob && (
+              <button
+                type="button"
+                onClick={() => onResumeRemoteJob(job.id)}
+                title="Resume import"
+                aria-label={`Resume importing ${job.fileName}`}
+                className="p-1 rounded text-[#4ADE80] hover:text-white hover:bg-[#323232]"
+              >
+                <Play size={12} />
+              </button>
+            )}
+
+            {(isFailed || isCancelled) && onRetryRemoteJob && (
+              <button
+                type="button"
+                onClick={() => onRetryRemoteJob(job.id)}
+                title="Retry import"
+                aria-label={`Retry importing ${job.fileName}`}
+                className="p-1 rounded text-[#F87171] hover:text-white hover:bg-[#323232]"
+              >
+                <RefreshCw size={12} />
+              </button>
+            )}
+
+            {(isRunning || isPaused) && onCancelRemoteJob && (
+              <button
+                type="button"
+                onClick={() => onCancelRemoteJob(job.id)}
+                title="Cancel import"
+                aria-label={`Cancel importing ${job.fileName}`}
+                className="p-1 rounded text-[#A3A3A3] hover:text-[#FCA5A5] hover:bg-[#323232]"
+              >
+                <X size={13} />
+              </button>
+            )}
+
+            {isCompleted && <CheckCircle2 size={14} className="text-[#22C55E]" />}
+          </div>
+        </div>
+
+        {(isRunning || isPaused || isCompleted) && (
+          <div className="w-full h-[3px] bg-[#303030] rounded-full overflow-hidden">
+            <div
+              className={`h-full ${barColor} transition-all duration-150`}
+              style={{
+                width: `${isCompleted ? 100 : Math.max(displayPct > 0 ? 4 : 2, displayPct)}%`,
+              }}
+            />
+          </div>
+        )}
+
+        <div className="flex items-center justify-between gap-2 text-[11px] text-[#A3A3A3] tabular-nums pl-5 flex-wrap">
+          <span>
+            {sizeLabel}
+            {job.totalBytes !== null ? ` (${displayPct}%)` : ''}
+          </span>
+          <span className="flex items-center gap-2 text-[#8E8E8E]">
+            {speedLabel && <span>{speedLabel}</span>}
+            {remainingLabel && <span>{remainingLabel}</span>}
+            {etaLabel && <span>{etaLabel}</span>}
+          </span>
+        </div>
+
+        {(isFailed || isCancelled) && job.errorMessage && (
+          <p className="text-[11px] text-[#FCA5A5] flex items-center gap-1 break-words pl-5">
+            <AlertCircle size={12} className="shrink-0" />
+            <span>{job.errorMessage}</span>
+          </p>
+        )}
+      </div>
+    );
+  };
+
   const tabsHeader = (
     <div className="px-4 pt-1 border-b border-[#2B2B2B] flex items-center gap-6 shrink-0">
       <button
@@ -155,9 +393,9 @@ export function TransfersPanel({
         }`}
       >
         <span>Transfers</span>
-        {activeItems.length > 0 && (
+        {activeCountTotal > 0 && (
           <span className="px-1.5 py-0.5 rounded-[4px] bg-[#38BDF8] text-[#0D0D0D] text-[11px] font-bold tabular-nums leading-none">
-            {activeItems.length}
+            {activeCountTotal}
           </span>
         )}
       </button>
@@ -172,9 +410,9 @@ export function TransfersPanel({
         }`}
       >
         <span>Completed</span>
-        {completedItems.length > 0 && (
+        {completedCountTotal > 0 && (
           <span className="text-[11.5px] text-[#8E8E8E] tabular-nums">
-            {completedItems.length}
+            {completedCountTotal}
           </span>
         )}
       </button>
@@ -199,7 +437,7 @@ export function TransfersPanel({
               type="button"
               onClick={() => {
                 onSetExpandedModal(false);
-                if (uploadingCount === 0) onCloseDrawer();
+                if (inFlightCount === 0) onCloseDrawer();
               }}
               title="Close"
               aria-label="Close transfers dialog"
@@ -212,7 +450,7 @@ export function TransfersPanel({
           {tabsHeader}
 
           <div className="flex-1 overflow-y-auto">
-            {visibleItems.length === 0 ? (
+            {visibleTotal === 0 ? (
               <div className="h-full flex flex-col items-center justify-center p-8 text-center">
                 <EmptyTransfersGraphic />
                 <p className="mt-4 text-[16px] font-bold text-white">
@@ -222,20 +460,24 @@ export function TransfersPanel({
                 </p>
               </div>
             ) : (
-              visibleItems.map(renderItemRow)
+              <>
+                {visibleRemoteJobs.map(renderRemoteJobRow)}
+                {visibleUploads.map(renderItemRow)}
+              </>
             )}
           </div>
 
-          {activeItems.length > 0 && (
+          {activeCountTotal > 0 && (
             <div className="px-5 py-3 bg-[#191919] border-t border-[#2B2B2B] flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-2 text-[12.5px] text-[#B5B5B5] tabular-nums">
                 <span>
-                  {formatBytes(totalLoadedBytes)} / {formatBytes(totalActiveBytes)}
+                  {formatBytes(totalLoadedBytes)}
+                  {totalActiveBytes > 0 ? ` / ${formatBytes(totalActiveBytes)}` : ''}
                 </span>
                 <ArrowUpCircle size={15} className="text-[#A3A3A3]" />
               </div>
 
-              {uploadingCount > 0 ? (
+              {inFlightCount > 0 ? (
                 <button
                   type="button"
                   onClick={onCancelAll}
@@ -264,7 +506,7 @@ export function TransfersPanel({
   }
 
   return (
-    <div className="fixed bottom-4 left-4 right-4 md:left-auto md:right-5 z-50 md:w-[390px] bg-[#1D1D1D] border border-[#343434] rounded-[10px] shadow-2xl overflow-hidden flex flex-col">
+    <div className="fixed bottom-4 left-4 right-4 md:left-auto md:right-5 z-50 md:w-[410px] bg-[#1D1D1D] border border-[#343434] rounded-[10px] shadow-2xl overflow-hidden flex flex-col">
       {/* Top Window Bar */}
       <div className="px-3.5 pt-2.5 pb-1 flex items-center justify-end gap-1.5 bg-[#1D1D1D]">
         <button
@@ -285,7 +527,7 @@ export function TransfersPanel({
         >
           {minimized ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
         </button>
-        {uploadingCount === 0 && (
+        {inFlightCount === 0 && (
           <button
             type="button"
             onClick={onCloseDrawer}
@@ -302,34 +544,38 @@ export function TransfersPanel({
 
       {!minimized && (
         <>
-          <div className="h-[190px] overflow-y-auto">
-            {visibleItems.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center p-4 text-center">
+          <div className="max-h-[240px] min-h-[120px] overflow-y-auto">
+            {visibleTotal === 0 ? (
+              <div className="h-[120px] flex flex-col items-center justify-center p-4 text-center">
                 <p className="text-[13px] font-medium text-[#8E8E8E]">
                   {activeTab === 'transfers'
-                    ? 'No active uploads right now'
+                    ? 'No active transfers right now'
                     : 'No completed transfers yet'}
                 </p>
               </div>
             ) : (
-              visibleItems.map(renderItemRow)
+              <>
+                {visibleRemoteJobs.map(renderRemoteJobRow)}
+                {visibleUploads.map(renderItemRow)}
+              </>
             )}
           </div>
 
           <div className="px-4 py-2.5 bg-[#1A1A1A] border-t border-[#2B2B2B] flex items-center justify-between gap-2 text-[12px]">
             <div className="flex items-center gap-1.5 text-[#A3A3A3] tabular-nums">
               <span>
-                {formatBytes(totalLoadedBytes)} / {formatBytes(totalActiveBytes)}
+                {formatBytes(totalLoadedBytes)}
+                {totalActiveBytes > 0 ? ` / ${formatBytes(totalActiveBytes)}` : ''}
               </span>
               <ArrowUpCircle size={14} />
             </div>
 
             <div className="flex items-center gap-3">
-              {uploadingCount > 0 ? (
+              {inFlightCount > 0 ? (
                 <>
                   <span className="text-[#8E8E8E] inline-flex items-center gap-1 select-none">
                     <Pause size={12} />
-                    <span>{uploadingCount} active</span>
+                    <span>{inFlightCount} active</span>
                   </span>
                   <button
                     type="button"
@@ -356,3 +602,4 @@ export function TransfersPanel({
     </div>
   );
 }
+
