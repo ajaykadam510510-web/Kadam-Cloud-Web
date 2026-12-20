@@ -116,6 +116,16 @@
 :root[data-theme="light"] [role="button"][class~="bg-[#ffffff]"] {
   background-color: #e5e7eb !important;
 }
+/* Truly black action buttons keep a black background and use white text in Light Mode. */
+:root[data-theme="light"] button[class~="bg-black"],
+:root[data-theme="light"] [role="button"][class~="bg-black"] {
+  background-color: #000000 !important;
+  color: #ffffff !important;
+}
+:root[data-theme="light"] button[class~="bg-black"] [class~="text-white"],
+:root[data-theme="light"] [role="button"][class~="bg-black"] [class~="text-white"] {
+  color: #ffffff !important;
+}
 /* In Light mode, remap only neutral dark surfaces.
    Accent, status, and action-button colors remain untouched. */
 :root[data-theme="light"] [class~="bg-[#141414]"],
