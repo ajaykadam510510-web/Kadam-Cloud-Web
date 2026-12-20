@@ -1,8 +1,8 @@
 export type AppearanceMode = 'system' | 'light' | 'dark';
 
 /**
- * Applies the selected appearance to the document and keeps system mode in sync
- * with the operating system preference.
+ * Applies the selected appearance globally. The palette is defined centrally
+ * in index.css so components share one set of design tokens.
  */
 export function applyAppearance(mode: AppearanceMode): () => void {
   const root = document.documentElement;
