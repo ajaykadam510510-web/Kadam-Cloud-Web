@@ -610,12 +610,17 @@ export class RemoteImportWorker {
         lookupFn: this.hostLookupFn,
       });
 
-      // Fallback to 1-byte Range GET when servers reject HEAD (405/403/501)
+      // Fallback to 1-byte Range GET when servers reject HEAD (405/403/501/400) or return an HTML placeholder for HEAD
+      const headContentType = normalizeMimeType(headerToString(opened.headers['content-type']));
+      const headLooksHtml =
+        headContentType.startsWith('text/html') ||
+        headContentType.startsWith('application/xhtml');
       if (
         opened.statusCode === 405 ||
         opened.statusCode === 403 ||
         opened.statusCode === 501 ||
-        opened.statusCode === 400
+        opened.statusCode === 400 ||
+        headLooksHtml
       ) {
         opened.response.resume();
         opened = await openSafeRemoteRequest({
