@@ -53,3 +53,95 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+
+/* Appearance preference: the app uses a dark-first palette, so explicitly
+   remap its existing utility-class colors when Light is selected. */
+:root {
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  background: #f7f8fa;
+}
+
+:root[data-theme="light"] body,
+:root[data-theme="light"] #root {
+  background-color: #f7f8fa !important;
+  color: #20242b !important;
+}
+
+:root[data-theme="light"] * {
+  scrollbar-color: #c8cdd5 #eef0f3;
+}
+
+:root[data-theme="light"] *::-webkit-scrollbar-track {
+  background: #eef0f3;
+}
+
+:root[data-theme="light"] *::-webkit-scrollbar-thumb {
+  background-color: #c8cdd5;
+}
+
+:root[data-theme="light"] [class~="bg-[#141414]"],
+:root[data-theme="light"] [class~="bg-[#161616]"],
+:root[data-theme="light"] [class~="bg-[#171717]"],
+:root[data-theme="light"] [class~="bg-[#1A1A1A]"],
+:root[data-theme="light"] [class~="bg-[#1B1B1B]"],
+:root[data-theme="light"] [class~="bg-[#1E1E1E]"],
+:root[data-theme="light"] [class~="bg-[#202020]"],
+:root[data-theme="light"] [class~="bg-[#222222]"],
+:root[data-theme="light"] [class~="bg-[#242424]"],
+:root[data-theme="light"] [class~="bg-[#262626]"],
+:root[data-theme="light"] [class~="bg-[#282828]"],
+:root[data-theme="light"] [class~="bg-[#2A2A2A]"],
+:root[data-theme="light"] [class~="bg-[#2E2E2E]"],
+:root[data-theme="light"] [class~="bg-[#303030]"] {
+  background-color: #ffffff !important;
+}
+
+:root[data-theme="light"] [class~="bg-[#303030]"],
+:root[data-theme="light"] [class~="bg-[#333333]"],
+:root[data-theme="light"] [class~="bg-[#383838]"],
+:root[data-theme="light"] [class~="bg-[#3C3C3C]"],
+:root[data-theme="light"] [class~="bg-[#404040]"],
+:root[data-theme="light"] [class~="bg-[#454545]"],
+:root[data-theme="light"] [class~="bg-[#4A4A4A]"] {
+  background-color: #eef0f3 !important;
+}
+
+:root[data-theme="light"] [class~="text-white"],
+:root[data-theme="light"] [class~="text-[#FFFFFF]"],
+:root[data-theme="light"] [class~="text-[#F3F3F3]"],
+:root[data-theme="light"] [class~="text-[#F0F0F0]"],
+:root[data-theme="light"] [class~="text-[#E5E5E5]"],
+:root[data-theme="light"] [class~="text-[#D4D4D4]"],
+:root[data-theme="light"] [class~="text-[#CFCFCF]"] {
+  color: #20242b !important;
+}
+
+:root[data-theme="light"] [class~="text-[#B0B0B0]"],
+:root[data-theme="light"] [class~="text-[#A8A8A8]"],
+:root[data-theme="light"] [class~="text-[#A0A0A0]"],
+:root[data-theme="light"] [class~="text-[#9A9A9A]"],
+:root[data-theme="light"] [class~="text-[#8E8E8E]"],
+:root[data-theme="light"] [class~="text-[#888888]"],
+:root[data-theme="light"] [class~="text-[#808080]"] {
+  color: #626b78 !important;
+}
+
+:root[data-theme="light"] [class~="border-[#2A2A2A]"],
+:root[data-theme="light"] [class~="border-[#282828]"],
+:root[data-theme="light"] [class~="border-[#2E2E2E]"],
+:root[data-theme="light"] [class~="border-[#303030]"],
+:root[data-theme="light"] [class~="border-[#383838]"],
+:root[data-theme="light"] [class~="border-[#3C3C3C]"] {
+  border-color: #e0e4e9 !important;
+}
+
+:root[data-theme="light"] input,
+:root[data-theme="light"] textarea,
+:root[data-theme="light"] select {
+  color-scheme: light;
+}
