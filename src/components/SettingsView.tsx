@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { MobileBottomSheet, MobileRadioCircle } from './MobileBottomSheet';
+import { KadamCloudMark } from './BrandMark';
 import {
   AppPage,
   CloudFile,
@@ -184,6 +185,7 @@ function CircularGauge({
     <div className="relative w-[54px] h-[54px] flex items-center justify-center shrink-0">
       <svg width={size} height={size} className="-rotate-90" aria-hidden="true">
         <circle
+          data-kc-gauge-track="true"
           cx={size / 2}
           cy={size / 2}
           r={radius}
@@ -193,6 +195,8 @@ function CircularGauge({
         />
         {percent !== null && clamped > 0 && (
           <circle
+            data-kc-gauge-fill="true"
+            data-high-usage={clamped >= 80 ? 'true' : undefined}
             cx={size / 2}
             cy={size / 2}
             r={radius}
@@ -223,6 +227,7 @@ function TealSwitch({
     <button
       type="button"
       role="switch"
+      data-kc-switch="true"
       aria-checked={checked}
       aria-label={label}
       onClick={() => onChange(!checked)}
@@ -231,6 +236,7 @@ function TealSwitch({
       }`}
     >
       <span
+        data-kc-switch-thumb="true"
         className={`absolute top-[3px] w-[18px] h-[18px] rounded-full bg-white flex items-center justify-center transition-all ${
           checked ? 'left-[23px]' : 'left-[3px]'
         }`}
@@ -259,6 +265,8 @@ function TealRadio({
       className="flex items-start gap-2.5 text-left group"
     >
       <span
+        data-kc-radio="true"
+        data-checked={selected ? 'true' : undefined}
         className={`mt-0.5 w-[17px] h-[17px] rounded-full flex items-center justify-center shrink-0 transition-colors ${
           selected
             ? 'border-[2px] border-[#16C79A] bg-[#141414]'
@@ -387,6 +395,8 @@ export function SettingsSidebar({
               <li key={item.id}>
                 <button
                   type="button"
+                  data-kc-settings-nav-item="true"
+                  data-kc-nav-active={active ? 'true' : undefined}
                   onClick={() => {
                     onSelectSection(item.id);
                     setActiveAnchor(item.subItems[0]?.anchorId || '');
@@ -1148,7 +1158,10 @@ export function SettingsView({
         )}
 
         {savedToast && (
-          <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-[6px] bg-[#1E1E1E] border border-[#16C79A]/50 text-[#17C9A5] text-[13px] font-medium shadow-2xl flex items-center gap-2">
+          <div
+            data-kc-toast="true"
+            className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-[6px] bg-[#1E1E1E] border border-[#16C79A]/50 text-[#17C9A5] text-[13px] font-medium shadow-2xl flex items-center gap-2"
+          >
             <Check size={15} />
             <span>{savedToast}</span>
           </div>
@@ -1158,12 +1171,19 @@ export function SettingsView({
         {activeSection === 'account' && (
           <div>
             {/* Top Storage Summary Card */}
-            <section className="bg-[#1B1B1B] border border-[#2A2A2A] rounded-[8px] px-6 py-5 flex items-center justify-between gap-6 flex-wrap">
+            <section
+              data-kc-summary-card="true"
+              className="bg-[#1B1B1B] border border-[#2A2A2A] rounded-[8px] px-6 py-5 flex items-center justify-between gap-6 flex-wrap"
+            >
               <div className="flex items-center gap-4">
                 <CircularGauge percent={usedPct} label={`${usedPct}%`} />
                 <div>
                   <p className="text-[13.5px] font-semibold text-white">Storage</p>
-                  <p className="text-[13px] text-[#17C9A5] tabular-nums mt-0.5">
+                  <p
+                    data-kc-usage-text="true"
+                    data-high-usage={usedPct >= 80 ? 'true' : undefined}
+                    className="text-[13px] text-[#17C9A5] tabular-nums mt-0.5"
+                  >
                     {formatBytes(totalOccupiedBytes)} / {formatBytes(limitBytes)}
                   </p>
                 </div>
@@ -1181,6 +1201,7 @@ export function SettingsView({
 
               <button
                 type="button"
+                data-kc-upgrade-cta="true"
                 onClick={onOpenUpgrade}
                 className="h-[40px] px-6 rounded-[4px] bg-[#16C79A] hover:bg-[#13B38A] text-[#09221B] font-bold text-[13.5px] transition-colors whitespace-nowrap"
               >
@@ -1221,6 +1242,7 @@ export function SettingsView({
                   />
                   <button
                     type="button"
+                    data-kc-subtle-btn="true"
                     disabled={uploadingAvatar}
                     onClick={() => avatarInputRef.current?.click()}
                     className="h-[34px] px-4 rounded-[4px] bg-[#8C8C8C] hover:bg-[#A0A0A0] disabled:opacity-50 text-white text-[13px] font-medium transition-colors whitespace-nowrap"
@@ -1310,6 +1332,7 @@ export function SettingsView({
                   <div className="flex justify-end pt-1">
                     <button
                       type="submit"
+                      data-kc-subtle-btn="true"
                       disabled={savingProfile}
                       className="h-[34px] px-4 rounded-[4px] bg-[#2B2B2B] hover:bg-[#3A3A3A] border border-[#3F3F3F] text-white text-[13px] font-medium transition-colors disabled:opacity-50"
                     >
@@ -1386,6 +1409,7 @@ export function SettingsView({
                     <span className="text-[13.5px] font-medium text-white">Reset QR code</span>
                     <button
                       type="button"
+                      data-kc-subtle-btn="true"
                       onClick={handleResetQr}
                       className="h-[34px] px-5 rounded-[4px] bg-[#8C8C8C] hover:bg-[#A0A0A0] text-white text-[13px] font-medium transition-colors"
                     >
@@ -3188,9 +3212,7 @@ export function SettingsView({
       >
         <div className="py-3 space-y-4">
           <div className="flex items-center gap-3.5">
-            <span className="w-11 h-11 rounded-full bg-[#D91B23] flex items-center justify-center text-white font-bold text-[20px] shrink-0">
-              K
-            </span>
+            <KadamCloudMark size="md" ring={false} />
             <div>
               <p className="text-[16px] font-bold text-white">Kadam Cloud Web</p>
               <p className="text-[12.5px] text-[#9A9A9A]">Personal encrypted cloud storage</p>

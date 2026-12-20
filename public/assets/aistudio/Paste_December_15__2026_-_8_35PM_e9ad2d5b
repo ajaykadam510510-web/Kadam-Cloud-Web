@@ -1,0 +1,423 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign in — Kadam Cloud</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'crimson-accent': '#D91E36',
+        'crimson-glow': '#E4283D',
+        'success': '#22C55E',
+        'warning': '#F59E0B',
+        'info': '#38BDF8',
+        'light-primary': '#B10024',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#D91E36',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#A7373B',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#FFE5E8',
+        'light-on-secondary-container': '#8B0018',
+        'light-tertiary': '#0055B3',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#007AFF',
+        'light-on-tertiary-container': '#161616',
+        'light-error': '#D70015',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFE5E7',
+        'light-on-error-container': '#8B0010',
+        'light-background': '#F5F5F7',
+        'light-on-background': '#1D1D1F',
+        'light-surface': '#F5F5F7',
+        'light-surface-dim': '#E5E5EA',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F9F9FB',
+        'light-surface-container': '#FFFFFF',
+        'light-surface-container-high': '#E5E5EA',
+        'light-surface-container-highest': '#D1D1D6',
+        'light-on-surface': '#1D1D1F',
+        'light-surface-variant': '#FFE5E8',
+        'light-on-surface-variant': '#6A6A6F',
+        'light-outline': '#76767A',
+        'light-outline-variant': '#E5E5EA',
+        'light-inverse-surface': '#1D1D1F',
+        'light-inverse-on-surface': '#F5F5F7',
+        'light-inverse-primary': '#FFB3B1',
+        'dark-primary': '#FFB3B1',
+        'dark-on-primary': '#680011',
+        'dark-primary-container': '#D91E36',
+        'dark-on-primary-container': '#FFF1F0',
+        'dark-secondary': '#FFB3B1',
+        'dark-on-secondary': '#660412',
+        'dark-secondary-container': '#8A2228',
+        'dark-on-secondary-container': '#FF9E9C',
+        'dark-tertiary': '#89CEFF',
+        'dark-on-tertiary': '#00344D',
+        'dark-tertiary-container': '#0076A9',
+        'dark-on-tertiary-container': '#EAF4FF',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#131316',
+        'dark-on-background': '#E4E1E6',
+        'dark-surface': '#131316',
+        'dark-surface-dim': '#131316',
+        'dark-surface-bright': '#39393C',
+        'dark-surface-container-lowest': '#0E0E11',
+        'dark-surface-container-low': '#1B1B1E',
+        'dark-surface-container': '#1F1F22',
+        'dark-surface-container-high': '#2A2A2D',
+        'dark-surface-container-highest': '#353438',
+        'dark-on-surface': '#E4E1E6',
+        'dark-surface-variant': '#5C3F3F',
+        'dark-on-surface-variant': '#C8C5CA',
+        'dark-outline': '#929094',
+        'dark-outline-variant': '#353438',
+        'dark-inverse-surface': '#E4E1E6',
+        'dark-inverse-on-surface': '#303033',
+        'dark-inverse-primary': '#BF0028',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Inter"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '46px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['30px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '600' }],
+        'headline-sm': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-lg': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '240ms',
+        'surface-exit': '160ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-light-surface-container-lowest text-light-on-surface font-body antialiased selection:bg-light-primary-container selection:text-light-on-primary-container">
+  <main class="min-h-[1024px] bg-light-surface-container-lowest grid grid-cols-1 lg:grid-cols-12" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- Left Architectural Showcase (Desktop) -->
+    <aside aria-label="Kadam Cloud overview" class="hidden lg:flex lg:col-span-7 flex-col justify-between bg-light-surface-container-low border-r border-light-outline-variant p-12">
+      <header class="flex items-center gap-3.5">
+        <div class="w-10 h-10 rounded-md overflow-hidden shadow-sm ring-4 ring-light-primary-container/15 shrink-0">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrAIUoH5B0gqynj_EY7-TmnOEMeBGYOqpWI5d3rLkQj2ZqEk-cPRCGD7tCDiiAF3Yf2rdNPfqul5kMpqF8x10HyO3pb29qq_OyWfVt4la0upvl_BapGkKZvVGKsE87tqc3IeNT860cXRmMcmcQoaljN9sf4o4F5PdypYk5VFsS0DLMZXggCfHEEvYyFvkCNd5xupYFNgChDd0IrWIOtqFnOq-xs7TRd70g5hFhsxEswcr59EvCW6k0PRVZjJ" alt="Kadam Cloud logo" class="w-full h-full object-cover scale-105">
+        </div>
+        <div class="flex flex-col">
+          <span class="font-headline text-headline-sm text-light-on-surface" data-design-text-token="headline-sm">Kadam Cloud</span>
+          <span class="font-mono text-mono-sm text-light-on-surface-variant" data-design-text-token="mono-sm">PERSONAL CLOUD VAULT</span>
+        </div>
+      </header>
+
+      <div class="flex flex-col gap-8 max-w-xl">
+        <div class="flex flex-col gap-3">
+          <h1 class="font-display text-display-lg text-light-on-surface text-balance">
+            <span data-design-text-token="display-lg">Your private cloud, engineered for clarity.</span>
+          </h1>
+          <p class="font-body text-body-lg text-light-on-surface-variant text-pretty">
+            <span data-design-text-token="body-lg">Organize raw photography, 4K reels, and encrypted project archives with instant sync across Web and Android.</span>
+          </p>
+        </div>
+
+        <div class="grid grid-cols-2 gap-4">
+          <div class="p-5 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant flex flex-col gap-3">
+            <div class="w-9 h-9 rounded-md bg-light-surface-variant text-light-primary flex items-center justify-center shrink-0">
+              <span aria-hidden="true" class="material-symbols-outlined text-[20px]">shield_lock</span>
+            </div>
+            <div class="flex flex-col gap-1">
+              <h2 class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">Private by default</h2>
+              <p class="font-body text-body-sm text-light-on-surface-variant text-pretty" data-design-text-token="body-sm">Granular share links with expiry, password protection, and instant revoke.</p>
+            </div>
+          </div>
+
+          <div class="p-5 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant flex flex-col gap-3">
+            <div class="w-9 h-9 rounded-md bg-light-tertiary-container/15 text-light-tertiary flex items-center justify-center shrink-0">
+              <span aria-hidden="true" class="material-symbols-outlined text-[20px]">devices</span>
+            </div>
+            <div class="flex flex-col gap-1">
+              <h2 class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">Multi-device sync</h2>
+              <p class="font-body text-body-sm text-light-on-surface-variant text-pretty" data-design-text-token="body-sm">Resumable chunked uploads and real-time transfer telemetry across devices.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="flex items-center justify-between gap-4 pt-6 border-t border-light-outline-variant">
+        <span class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums" data-design-text-token="mono-sm">TLS 1.3 · AES-256 Storage</span>
+        <span class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums" data-design-text-token="mono-sm">v2.4 Web Vault</span>
+      </footer>
+    </aside>
+
+    <!-- Right Auth Panel (Exact AuthScreen.tsx Fields & UX) -->
+    <div class="lg:col-span-5 flex items-center justify-center p-4 sm:p-8 lg:p-10 bg-light-surface-container-lowest">
+      <section aria-labelledby="auth-brand-title" class="w-full max-w-md bg-light-surface-container-lowest border border-light-outline-variant rounded-xl p-6 sm:p-8 flex flex-col gap-6 shadow-lg">
+        <!-- Brand Header -->
+        <header class="flex items-center gap-3.5">
+          <div class="lg:hidden w-10 h-10 rounded-md overflow-hidden shadow-sm ring-4 ring-light-primary-container/15 shrink-0">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrAIUoH5B0gqynj_EY7-TmnOEMeBGYOqpWI5d3rLkQj2ZqEk-cPRCGD7tCDiiAF3Yf2rdNPfqul5kMpqF8x10HyO3pb29qq_OyWfVt4la0upvl_BapGkKZvVGKsE87tqc3IeNT860cXRmMcmcQoaljN9sf4o4F5PdypYk5VFsS0DLMZXggCfHEEvYyFvkCNd5xupYFNgChDd0IrWIOtqFnOq-xs7TRd70g5hFhsxEswcr59EvCW6k0PRVZjJ" alt="Kadam Cloud logo" class="w-full h-full object-cover scale-105">
+          </div>
+          <div class="flex flex-col gap-0.5">
+            <h2 id="auth-brand-title" class="font-headline text-headline-md text-light-on-surface">
+              <span data-design-text-token="headline-md">Kadam Cloud</span>
+            </h2>
+            <p id="auth-subtitle" class="font-body text-body-sm text-light-on-surface-variant">
+              <span data-design-text-token="body-sm">Sign in to your cloud drive</span>
+            </p>
+          </div>
+        </header>
+
+        <!-- Mode Switcher -->
+        <div role="tablist" aria-label="Authentication mode" class="grid grid-cols-2 gap-1 p-1 bg-light-surface-container border border-light-outline-variant rounded">
+          <button id="tab-login" type="button" role="tab" aria-selected="true" class="py-2 px-3 rounded-sm bg-light-surface-container-lowest text-light-on-surface font-label text-label-md shadow-sm transition-colors duration-state-change ease-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary">
+            <span data-design-text-token="label-md">Sign in</span>
+          </button>
+          <button id="tab-signup" type="button" role="tab" aria-selected="false" class="py-2 px-3 rounded-sm text-light-on-surface-variant hover:text-light-on-surface font-label text-label-md transition-colors duration-state-change ease-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary">
+            <span data-design-text-token="label-md">Create account</span>
+          </button>
+        </div>
+
+        <!-- Status Notice -->
+        <div id="auth-notice" role="status" hidden class="px-3.5 py-2.5 rounded-sm bg-light-surface-container-low border border-success/40 text-light-on-surface flex items-start gap-2.5">
+          <span aria-hidden="true" class="material-symbols-outlined text-[18px] text-success shrink-0 mt-0.5">check_circle</span>
+          <span id="auth-notice-text" class="font-body text-body-sm text-light-on-surface" data-design-text-token="body-sm"></span>
+        </div>
+
+        <!-- Auth Form -->
+        <form id="auth-form" class="flex flex-col gap-4" novalidate>
+          <!-- Full Name (Create account only) -->
+          <div id="field-fullname" hidden>
+            <label data-component-id="input-field-icon" data-component-type="input-field" data-component-variant="with-icon" class="flex flex-col gap-1.5 w-full">
+              <span class="font-label text-label-md text-light-on-surface" data-design-text-token="label-md">Full name</span>
+              <div class="relative flex items-center">
+                <span aria-hidden="true" class="material-symbols-outlined text-[18px] text-light-on-surface-variant absolute left-3.5 pointer-events-none">person</span>
+                <input id="input-fullname" type="text" placeholder="Ajay Kadam" autocomplete="name" class="w-full h-11 sm:h-10 pl-10 pr-3.5 rounded bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface placeholder:text-light-outline font-body text-body-md focus:outline-none focus:border-light-primary focus:ring-1 focus:ring-light-primary transition-colors duration-state-change">
+              </div>
+            </label>
+          </div>
+
+          <!-- Email Address -->
+          <div>
+            <label data-component-id="input-field-icon" data-component-type="input-field" data-component-variant="with-icon" class="flex flex-col gap-1.5 w-full">
+              <span class="font-label text-label-md text-light-on-surface" data-design-text-token="label-md">Email address</span>
+              <div class="relative flex items-center">
+                <span aria-hidden="true" class="material-symbols-outlined text-[18px] text-light-on-surface-variant absolute left-3.5 pointer-events-none">mail</span>
+                <input id="input-email" type="email" required placeholder="ajay@kadamcloud.in" autocomplete="email" class="w-full h-11 sm:h-10 pl-10 pr-3.5 rounded bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface placeholder:text-light-outline font-body text-body-md focus:outline-none focus:border-light-primary focus:ring-1 focus:ring-light-primary transition-colors duration-state-change">
+              </div>
+            </label>
+          </div>
+
+          <!-- Password (Login & Create account) -->
+          <div id="field-password" class="flex flex-col gap-1.5">
+            <div class="flex items-center justify-between gap-2">
+              <label for="input-password" class="font-label text-label-md text-light-on-surface" data-design-text-token="label-md">Password</label>
+              <button id="btn-forgot-password" type="button" class="font-label text-label-md text-light-tertiary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary rounded-sm">
+                <span data-design-text-token="label-md">Forgot password?</span>
+              </button>
+            </div>
+            <div class="relative flex items-center">
+              <span aria-hidden="true" class="material-symbols-outlined text-[18px] text-light-on-surface-variant absolute left-3.5 pointer-events-none">lock</span>
+              <input id="input-password" type="password" required placeholder="Enter your password" autocomplete="current-password" class="w-full h-11 sm:h-10 pl-10 pr-10 rounded bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface placeholder:text-light-outline font-body text-body-md focus:outline-none focus:border-light-primary focus:ring-1 focus:ring-light-primary transition-colors duration-state-change">
+              <button id="btn-toggle-password" type="button" aria-label="Show password" class="absolute right-2.5 p-1 rounded-sm text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary">
+                <span id="icon-toggle-password" class="material-symbols-outlined text-[18px]">visibility</span>
+              </button>
+            </div>
+            <p id="password-policy-hint" hidden class="font-body text-body-sm text-light-on-surface-variant text-pretty">
+              <span data-design-text-token="body-sm">Minimum 10 characters with uppercase, lowercase, number, and symbol.</span>
+            </p>
+          </div>
+
+          <!-- Primary Submit -->
+          <!-- COMPONENT: button-primary -->
+          <button id="btn-submit" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="submit" class="w-full h-11 sm:h-10 mt-1 inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded bg-light-primary-container text-light-on-primary-container hover:bg-light-primary active:scale-[0.98] transition-colors duration-state-change ease-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary">
+            <span id="btn-submit-label" class="font-label text-label-lg" data-design-text-token="label-lg">Sign in</span>
+          </button>
+
+          <!-- Back to Sign in (Reset mode only) -->
+          <button id="btn-back-login" type="button" hidden class="w-full text-center font-label text-label-md text-light-on-surface-variant hover:text-light-on-surface py-1 transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary rounded-sm">
+            <span data-design-text-token="label-md">Back to sign in</span>
+          </button>
+        </form>
+
+        <!-- Footer Telemetry -->
+        <footer class="pt-3 border-t border-light-outline-variant">
+          <p class="font-mono text-mono-sm text-light-on-surface-variant text-center tabular-nums">
+            <span data-design-text-token="mono-sm">Supabase Auth (kadam-cloud) · Bucket: user-vault</span>
+          </p>
+        </footer>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      var mode = 'login';
+      var showPassword = false;
+
+      var tabLogin = document.getElementById('tab-login');
+      var tabSignup = document.getElementById('tab-signup');
+      var subtitleEl = document.getElementById('auth-subtitle').querySelector('span');
+      var fieldFullname = document.getElementById('field-fullname');
+      var inputFullname = document.getElementById('input-fullname');
+      var fieldPassword = document.getElementById('field-password');
+      var inputPassword = document.getElementById('input-password');
+      var btnForgot = document.getElementById('btn-forgot-password');
+      var passwordHint = document.getElementById('password-policy-hint');
+      var btnSubmitLabel = document.getElementById('btn-submit-label');
+      var btnBackLogin = document.getElementById('btn-back-login');
+      var btnTogglePassword = document.getElementById('btn-toggle-password');
+      var iconTogglePassword = document.getElementById('icon-toggle-password');
+      var authNotice = document.getElementById('auth-notice');
+      var authNoticeText = document.getElementById('auth-notice-text');
+      var authForm = document.getElementById('auth-form');
+
+      function setMode(nextMode) {
+        mode = nextMode;
+        authNotice.hidden = true;
+
+        var isLoginLike = mode === 'login' || mode === 'reset';
+        tabLogin.setAttribute('aria-selected', isLoginLike ? 'true' : 'false');
+        tabSignup.setAttribute('aria-selected', mode === 'signup' ? 'true' : 'false');
+
+        if (isLoginLike) {
+          tabLogin.className = 'py-2 px-3 rounded-sm bg-light-surface-container-lowest text-light-on-surface font-label text-label-md shadow-sm transition-colors duration-state-change ease-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary';
+          tabSignup.className = 'py-2 px-3 rounded-sm text-light-on-surface-variant hover:text-light-on-surface font-label text-label-md transition-colors duration-state-change ease-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary';
+        } else {
+          tabSignup.className = 'py-2 px-3 rounded-sm bg-light-surface-container-lowest text-light-on-surface font-label text-label-md shadow-sm transition-colors duration-state-change ease-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary';
+          tabLogin.className = 'py-2 px-3 rounded-sm text-light-on-surface-variant hover:text-light-on-surface font-label text-label-md transition-colors duration-state-change ease-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary';
+        }
+
+        if (mode === 'login') {
+          subtitleEl.textContent = 'Sign in to your cloud drive';
+          fieldFullname.hidden = true;
+          inputFullname.required = false;
+          fieldPassword.hidden = false;
+          inputPassword.required = true;
+          inputPassword.placeholder = 'Enter your password';
+          inputPassword.autocomplete = 'current-password';
+          btnForgot.hidden = false;
+          passwordHint.hidden = true;
+          btnSubmitLabel.textContent = 'Sign in';
+          btnBackLogin.hidden = true;
+        } else if (mode === 'signup') {
+          subtitleEl.textContent = 'Create your personal cloud drive';
+          fieldFullname.hidden = false;
+          inputFullname.required = true;
+          fieldPassword.hidden = false;
+          inputPassword.required = true;
+          inputPassword.placeholder = 'Minimum 10 characters (A-Z, a-z, 0-9, symbol)';
+          inputPassword.autocomplete = 'new-password';
+          btnForgot.hidden = true;
+          passwordHint.hidden = false;
+          btnSubmitLabel.textContent = 'Create account';
+          btnBackLogin.hidden = true;
+        } else {
+          subtitleEl.textContent = 'Reset your account password';
+          fieldFullname.hidden = true;
+          inputFullname.required = false;
+          fieldPassword.hidden = true;
+          inputPassword.required = false;
+          btnForgot.hidden = true;
+          passwordHint.hidden = true;
+          btnSubmitLabel.textContent = 'Send reset link';
+          btnBackLogin.hidden = false;
+        }
+      }
+
+      tabLogin.addEventListener('click', function () { setMode('login'); });
+      tabSignup.addEventListener('click', function () { setMode('signup'); });
+      btnForgot.addEventListener('click', function () { setMode('reset'); });
+      btnBackLogin.addEventListener('click', function () { setMode('login'); });
+
+      btnTogglePassword.addEventListener('click', function () {
+        showPassword = !showPassword;
+        inputPassword.type = showPassword ? 'text' : 'password';
+        iconTogglePassword.textContent = showPassword ? 'visibility_off' : 'visibility';
+        btnTogglePassword.setAttribute('aria-label', showPassword ? 'Hide password' : 'Show password');
+      });
+
+      authForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (mode === 'reset') {
+          authNoticeText.textContent = 'If an account exists for that email in Supabase Auth, a password reset link has been sent.';
+          setMode('login');
+          authNotice.hidden = false;
+        } else if (mode === 'signup') {
+          authNoticeText.textContent = 'Account created. Check your inbox to verify your email address.';
+          authNotice.hidden = false;
+        } else {
+          authNoticeText.textContent = 'Signed in to Kadam Cloud.';
+          authNotice.hidden = false;
+        }
+      });
+    })();
+  </script>
+
+
+</body></html>

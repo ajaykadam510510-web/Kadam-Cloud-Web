@@ -10,6 +10,7 @@ import { PdfViewer } from './previews/PdfViewer';
 import { AudioPlayer, VideoPlayer } from './previews/MediaPlayers';
 import { CodePreview } from './previews/CodePreview';
 import { OfficePreview } from './previews/OfficePreview';
+import { KadamCloudMark } from './BrandMark';
 
 export function PublicShareView({
   token,
@@ -102,9 +103,7 @@ export function PublicShareView({
     <div className="min-h-[100dvh] bg-[#141414] text-[#F3F3F3] flex flex-col">
       <header className="h-[60px] px-4 sm:px-6 border-b border-[#262626] flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <span className="w-7 h-7 rounded-full bg-[#D91B23] flex items-center justify-center text-white font-bold text-[15px]">
-            K
-          </span>
+          <KadamCloudMark size="sm" />
           <span className="text-[16px] font-bold text-white">Kadam Cloud</span>
         </div>
         <button

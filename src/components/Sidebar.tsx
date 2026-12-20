@@ -353,6 +353,8 @@ export function Sidebar({
               return (
                 <li key={item.id}>
                   <div
+                    data-kc-nav-item="true"
+                    data-kc-nav-active={active ? 'true' : undefined}
                     className={`relative w-full h-[42px] flex items-center text-[13.5px] transition-colors ${
                       isCollapsedDesktop ? 'justify-center px-0' : 'px-4'
                     } ${
@@ -363,6 +365,7 @@ export function Sidebar({
                   >
                     {active && (
                       <span
+                        data-kc-nav-indicator="true"
                         aria-hidden="true"
                         className="absolute left-0 top-0 bottom-0 w-[3px] bg-[#D91B23]"
                       />
@@ -421,6 +424,8 @@ export function Sidebar({
                 <li key={item.id}>
                   <button
                     type="button"
+                    data-kc-nav-item="true"
+                    data-kc-nav-active={active ? 'true' : undefined}
                     onClick={() => handleSelect(item.id)}
                     title={isCollapsedDesktop ? getNavLabel(item.id, item.label) : undefined}
                     className={`relative w-full h-[40px] flex items-center text-[13.5px] transition-colors ${
@@ -433,6 +438,7 @@ export function Sidebar({
                   >
                     {active && (
                       <span
+                        data-kc-nav-indicator="true"
                         aria-hidden="true"
                         className="absolute left-0 top-0 bottom-0 w-[3px] bg-[#D91B23]"
                       />
@@ -484,14 +490,20 @@ export function Sidebar({
                 {formatBytes(usedBytes)} of {formatBytes(limitBytes)} used
               </span>
             </div>
-            <div className="w-full h-[4px] bg-[#3A3A3A] rounded-full overflow-hidden mb-3.5">
+            <div
+              data-kc-quota-track="true"
+              className="w-full h-[4px] bg-[#3A3A3A] rounded-full overflow-hidden mb-3.5"
+            >
               <div
+                data-kc-quota-fill="true"
+                data-high-usage={pct >= 80 ? 'true' : undefined}
                 className="h-full bg-white rounded-full transition-all duration-300"
                 style={{ width: `${Math.max(usedBytes > 0 ? 2 : 0, pct)}%` }}
               />
             </div>
             <button
               type="button"
+              data-kc-upgrade-outline="true"
               onClick={onOpenUpgrade}
               className="w-full h-[38px] rounded-[6px] border border-[#9E9E9E] bg-[#18191A] hover:bg-[#2A2B2D] text-white text-[13.5px] font-semibold transition-colors whitespace-nowrap"
             >
@@ -499,6 +511,7 @@ export function Sidebar({
             </button>
             <button
               type="button"
+              data-kc-bonus-link="true"
               onClick={onOpenUpgrade}
               className="w-full mt-3 flex items-center justify-center gap-2 text-[#4A90E2] hover:text-[#66A3EA] text-[13px] font-medium transition-colors whitespace-nowrap"
             >

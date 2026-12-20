@@ -909,6 +909,31 @@ export function DriveView({
     setActiveItemId(rowKey);
   };
 
+  const handleFolderClick = (e: React.MouseEvent, rowKey: string) => {
+    if (e.metaKey || e.ctrlKey) {
+      toggleSelectRow(rowKey);
+      return;
+    }
+    if (e.shiftKey && activeItemId) {
+      const startIdx = allRowIds.indexOf(activeItemId);
+      const endIdx = allRowIds.indexOf(rowKey);
+      if (startIdx !== -1 && endIdx !== -1) {
+        const [from, to] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          for (let i = from; i <= to; i += 1) {
+            next.add(allRowIds[i]);
+          }
+          return next;
+        });
+        setActiveItemId(rowKey);
+        return;
+      }
+    }
+    setSelectedIds(new Set([rowKey]));
+    setActiveItemId(rowKey);
+  };
+
   const persistLabels = (next: Record<string, string>) => {
     setItemLabels(next);
     try {
@@ -1794,6 +1819,7 @@ export function DriveView({
         <div className="flex items-center gap-3 mb-5 flex-wrap">
           <button
             type="button"
+            data-kc-primary-btn="true"
             onClick={() => fileInputRef.current?.click()}
             className="h-[36px] px-4 rounded-[4px] bg-white hover:bg-[#E5E5E5] text-[#141414] font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
           >
@@ -1803,6 +1829,7 @@ export function DriveView({
 
           <button
             type="button"
+            data-kc-secondary-btn="true"
             onClick={onOpenNewFolder}
             className="h-[36px] px-4 rounded-[4px] bg-[#2B2B2B] hover:bg-[#383838] text-white font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
           >
@@ -2044,6 +2071,8 @@ export function DriveView({
             <div className="relative">
               <button
                 type="button"
+                data-kc-chip="true"
+                data-kc-chip-active={locationFilter !== 'all' ? 'true' : undefined}
                 onClick={() => setOpenDropdown((v) => (v === 'location' ? null : 'location'))}
                 className={`h-[30px] px-3.5 rounded-full text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                   locationFilter !== 'all'
@@ -2114,6 +2143,8 @@ export function DriveView({
           <div className="relative">
             <button
               type="button"
+              data-kc-chip="true"
+              data-kc-chip-active={typeFilter !== 'all' ? 'true' : undefined}
               onClick={() => setOpenDropdown((v) => (v === 'type' ? null : 'type'))}
               className={`h-[30px] px-3.5 rounded-full text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                 typeFilter !== 'all'
@@ -2159,6 +2190,8 @@ export function DriveView({
           <div className="relative">
             <button
               type="button"
+              data-kc-chip="true"
+              data-kc-chip-active={modifiedFilter !== 'all' ? 'true' : undefined}
               onClick={() => setOpenDropdown((v) => (v === 'modified' ? null : 'modified'))}
               className={`h-[30px] px-3.5 rounded-full text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                 modifiedFilter !== 'all'
@@ -2200,6 +2233,8 @@ export function DriveView({
           <div className="relative">
             <button
               type="button"
+              data-kc-chip="true"
+              data-kc-chip-active={addedFilter !== 'all' ? 'true' : undefined}
               onClick={() => setOpenDropdown((v) => (v === 'added' ? null : 'added'))}
               className={`h-[30px] px-3.5 rounded-full text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                 addedFilter !== 'all'
@@ -2635,9 +2670,21 @@ export function DriveView({
                   <div
                     key={folder.id}
                     data-select-key={rowKey}
-                    onClick={() => setActiveItemId(rowKey)}
+                    tabIndex={0}
+                    aria-selected={selected}
+                    onClick={(e) => handleFolderClick(e, rowKey)}
                     onDoubleClick={() => onOpenFolder(folder.id)}
-                    className={`group rounded-[6px] border p-3.5 transition-colors cursor-pointer relative ${
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        onOpenFolder(folder.id);
+                      } else if (e.key === ' ') {
+                        e.preventDefault();
+                        toggleSelectRow(rowKey);
+                      }
+                    }}
+                    className={`group rounded-[6px] border p-3.5 transition-colors cursor-pointer select-none relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D91B23] ${
                       selected
                         ? 'bg-[#211A1A] border-[#D91B23]'
                         : 'bg-[#1B1B1B] border-[#2A2A2A] hover:border-[#404040]'
@@ -2654,6 +2701,7 @@ export function DriveView({
                             e.stopPropagation();
                             toggleSelectRow(rowKey);
                           }}
+                          onDoubleClick={(e) => e.stopPropagation()}
                           className={`w-4 h-4 rounded-[2px] border flex items-center justify-center transition-opacity ${
                             selected
                               ? 'bg-white border-white text-[#141414] opacity-100'
@@ -2673,6 +2721,7 @@ export function DriveView({
                             e.stopPropagation();
                             onToggleFolderFavorite(folder);
                           }}
+                          onDoubleClick={(e) => e.stopPropagation()}
                           aria-label="Toggle favourite"
                           className="p-1 text-[#888888] hover:text-white"
                         >
@@ -2687,6 +2736,7 @@ export function DriveView({
                             e.stopPropagation();
                             onTrashFolder(folder);
                           }}
+                          onDoubleClick={(e) => e.stopPropagation()}
                           aria-label="Move folder to bin"
                           className="p-1 text-[#888888] hover:text-[#F87171]"
                         >
@@ -2695,16 +2745,9 @@ export function DriveView({
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenFolder(folder.id);
-                        }}
-                        className="text-left min-w-0 flex-1 text-[13.5px] font-medium text-white truncate hover:underline"
-                      >
+                      <span className="text-left min-w-0 flex-1 text-[13.5px] font-medium text-white truncate">
                         {folder.name}
-                      </button>
+                      </span>
                       {labelColor && (
                         <span
                           className="w-2 h-2 rounded-full shrink-0"
@@ -2820,11 +2863,15 @@ export function DriveView({
             <div className="w-full overflow-x-auto">
               <table className="w-full border-collapse text-left min-w-[680px]">
                 <thead>
-                  <tr className="h-[40px] border-b border-[#262626] text-[12px] font-medium text-[#A3A3A3] select-none">
+                  <tr
+                    data-kc-table-head="true"
+                    className="h-[40px] border-b border-[#262626] text-[12px] font-medium text-[#A3A3A3] select-none"
+                  >
                     <th className="w-10 pl-2 pr-2">
                       <button
                         type="button"
                         role="checkbox"
+                        data-kc-checkbox="true"
                         aria-checked={allSelected ? true : someSelected ? 'mixed' : false}
                         aria-label="Select all items"
                         onClick={toggleSelectAll}
@@ -2979,10 +3026,23 @@ export function DriveView({
                       <tr
                         key={folder.id}
                         data-select-key={rowKey}
-                        onClick={() => setActiveItemId(rowKey)}
+                        tabIndex={0}
+                        aria-selected={checked}
+                        onClick={(e) => handleFolderClick(e, rowKey)}
+                        onDoubleClick={() => onOpenFolder(folder.id)}
+                        onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget) return;
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            onOpenFolder(folder.id);
+                          } else if (e.key === ' ') {
+                            e.preventDefault();
+                            toggleSelectRow(rowKey);
+                          }
+                        }}
                         className={`group ${
                           listDensity === 'compact' ? 'h-[36px]' : 'h-[44px]'
-                        } border-b border-[#1E1E1E] transition-colors ${
+                        } border-b border-[#1E1E1E] transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#D91B23] ${
                           checked
                             ? 'bg-[#211A1A] shadow-[inset_2px_0_0_#D91B23]'
                             : 'hover:bg-[#1C1C1C]'
@@ -2998,6 +3058,7 @@ export function DriveView({
                               e.stopPropagation();
                               toggleSelectRow(rowKey);
                             }}
+                            onDoubleClick={(e) => e.stopPropagation()}
                             className={`w-4 h-4 rounded-[2px] border flex items-center justify-center transition-opacity ${
                               checked
                                 ? 'bg-white border-white text-[#141414] opacity-100'
@@ -3011,14 +3072,7 @@ export function DriveView({
                         </td>
 
                         <td className="pr-4 max-w-[320px]">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenFolder(folder.id);
-                            }}
-                            className="flex items-center gap-3 w-full text-left py-1 focus-visible:outline-none focus-visible:underline"
-                          >
+                          <div className="flex items-center gap-3 w-full text-left py-1">
                             <FolderGraphic variant={folder.iconVariant} size={19} />
                             <span className="text-[13.5px] text-[#F2F2F2] truncate">
                               {folder.name}
@@ -3029,7 +3083,7 @@ export function DriveView({
                                 style={{ backgroundColor: labelColor }}
                               />
                             )}
-                          </button>
+                          </div>
                         </td>
 
                         <td className="text-center">
@@ -3039,6 +3093,7 @@ export function DriveView({
                               e.stopPropagation();
                               onToggleFolderFavorite(folder);
                             }}
+                            onDoubleClick={(e) => e.stopPropagation()}
                             aria-label={
                               folder.isFavorite ? 'Remove from favourites' : 'Add to favourites'
                             }
@@ -3114,6 +3169,7 @@ export function DriveView({
                               e.stopPropagation();
                               setMenuRowId(isMenuOpen ? null : rowKey);
                             }}
+                            onDoubleClick={(e) => e.stopPropagation()}
                             aria-label={`Actions for ${folder.name}`}
                             className={`p-1.5 rounded transition-colors ${
                               checked

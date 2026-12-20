@@ -24,6 +24,7 @@ import {
 import { AppPage, NotificationItem, UserProfile } from '../types/cloud';
 import { formatBytes, formatDateTime } from '../lib/format';
 import { RightPanelKind } from './RightPanel';
+import { KadamCloudMark } from './BrandMark';
 import { UserAvatar } from './UserAvatar';
 
 interface TopHeaderProps {
@@ -179,9 +180,7 @@ export function TopHeader({
               onClick={() => onNavigate('drive')}
               className="flex items-center gap-2.5 min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D91B23] rounded"
             >
-              <span className="w-7 h-7 rounded-full bg-[#D91B23] flex items-center justify-center text-white font-bold text-[14px] shrink-0">
-                K
-              </span>
+              <KadamCloudMark size="sm" />
               <span className="text-[16px] font-bold text-white tracking-tight truncate">
                 Kadam Cloud
               </span>
@@ -261,6 +260,7 @@ export function TopHeader({
 
       {/* Desktop Header (>= md) — Untouched */}
       <header
+        data-kc-header="true"
         className={`hidden md:flex h-[60px] px-4 md:px-6 items-center justify-between gap-4 shrink-0 ${
           activePage === 'devices' ? 'bg-[#161616]' : 'bg-[#141414]'
         }`}
@@ -280,6 +280,7 @@ export function TopHeader({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              data-kc-primary-btn="true"
               onClick={onCompactUpload}
               title="Upload"
               aria-label="Upload files"
@@ -290,6 +291,7 @@ export function TopHeader({
             {showCompactNewFolder && (
               <button
                 type="button"
+                data-kc-secondary-btn="true"
                 onClick={onCompactNewFolder}
                 title="New folder"
                 aria-label="New folder"
@@ -340,10 +342,16 @@ export function TopHeader({
 
         {/* Search Input matching screenshot (hidden on Dashboard & Settings) */}
         {activePage !== 'home' && activePage !== 'settings' && (
-          <div className="flex-1 max-w-[680px] h-[38px] bg-[#1B1B1B] border border-[#383838] focus-within:border-[#666666] rounded-[6px] flex items-center px-3 gap-2">
+          <div
+            data-kc-search="true"
+            className="flex-1 max-w-[680px] h-[38px] bg-[#1B1B1B] border border-[#383838] focus-within:border-[#666666] rounded-[6px] flex items-center px-3 gap-2"
+          >
             <Search size={16} className="text-[#A3A3A3] shrink-0" />
             {scopeActive && (
-              <span className="bg-[#2B2B2B] text-[#E5E5E5] text-[12px] pl-2 pr-1.5 py-0.5 rounded-full inline-flex items-center gap-1.5 shrink-0">
+              <span
+                data-kc-scope-pill="true"
+                className="bg-[#2B2B2B] text-[#E5E5E5] text-[12px] pl-2 pr-1.5 py-0.5 rounded-full inline-flex items-center gap-1.5 shrink-0"
+              >
                 {activePage === 'devices' ? (
                   <MonitorSmartphone size={12} className="text-[#D4D4D4]" />
                 ) : (

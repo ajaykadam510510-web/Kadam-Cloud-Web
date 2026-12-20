@@ -13,6 +13,7 @@ export function applyAppearance(mode: AppearanceMode): () => void {
     root.dataset.theme = resolved;
     root.dataset.appearance = mode;
     root.style.colorScheme = resolved;
+    root.classList.toggle('dark', resolved === 'dark');
   };
 
   update();

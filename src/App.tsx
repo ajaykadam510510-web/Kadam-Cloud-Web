@@ -16,6 +16,7 @@ import { cloudClient } from './lib/cloudClient';
 import { applyAppearance } from './lib/appearance';
 import { isPrivatePreviewOrigin } from './lib/shareUrl';
 import { AuthScreen } from './components/AuthScreen';
+import { BootStage, SplashScreen } from './components/SplashScreen';
 import { PublicShareView } from './components/PublicShareView';
 import { Sidebar } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
@@ -87,6 +88,7 @@ export default function App() {
   }, []);
 
   const [booting, setBooting] = useState(true);
+  const [bootStage, setBootStage] = useState<BootStage>('config');
   const [publicConfig, setPublicConfig] = useState<PublicConfig>({
     configured: false,
     supabaseUrl: '',
@@ -200,11 +202,13 @@ export default function App() {
 
     (async () => {
       try {
+        setBootStage('config');
         const cfg = await cloudClient.init();
         if (!active) return;
         setPublicConfig(cfg);
 
         if (cfg.configured) {
+          setBootStage('session');
           const user = await cloudClient.getSessionUser();
           if (!active) return;
           if (user) {
@@ -215,6 +219,7 @@ export default function App() {
             if (user.preferences?.homePage) {
               setActivePage(user.preferences.homePage);
             }
+            setBootStage('workspace');
             await loadWorkspace(user.id);
           }
 
@@ -862,15 +867,7 @@ export default function App() {
   }
 
   if (booting) {
-    return (
-      <div className="h-[100dvh] bg-[#141414] flex flex-col items-center justify-center gap-6">
-        <div
-          aria-label="Loading"
-          className="w-14 h-14 rounded-full border-[5px] border-[#262626] border-t-[#8E8E8E] animate-spin"
-        />
-        <span className="text-[18px] font-medium text-[#E5E5E5]">Loading</span>
-      </div>
-    );
+    return <SplashScreen stage={bootStage} publicConfig={publicConfig} />;
   }
 
   // Protected Route Guard: require Supabase sign-in
