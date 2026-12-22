@@ -1101,6 +1101,22 @@ async function startServer() {
     }
   );
 
+  app.delete(
+    '/api/remote-import/jobs/:id',
+    requireSupabaseAuth,
+    remoteImportControlLimiter,
+    async (req: AuthedRequest, res) => {
+      try {
+        const uid = req.authUser?.id || '';
+        const result = await remoteImportWorker.deleteFailedJob(uid, String(req.params.id || '').trim());
+        if (!result.ok) return res.status(result.status).json({ error: result.error });
+        return res.json({ success: true });
+      } catch (err) {
+        return res.status(500).json({ error: sanitizeSupabaseError(err, 'Unable to remove failed import.') });
+      }
+    }
+  );
+
   app.get(
     '/api/remote-import/jobs/:id',
     requireSupabaseAuth,
