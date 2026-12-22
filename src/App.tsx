@@ -521,9 +521,22 @@ export default function App() {
     [remoteImportRequest]
   );
 
-  const handleDismissFailedRemoteJob = useCallback((jobId: string) => {
-    setHiddenRemoteIds((prev) => new Set(prev).add(jobId));
-  }, []);
+  const handleDismissFailedRemoteJob = useCallback(async (jobId: string) => {
+    try {
+      await remoteImportRequest<{ success: boolean }>(
+        `/api/remote-import/jobs/${encodeURIComponent(jobId)}`,
+        { method: 'DELETE' }
+      );
+      setRemoteJobs((prev) => prev.filter((job) => job.id !== jobId));
+      setHiddenRemoteIds((prev) => {
+        const next = new Set(prev);
+        next.delete(jobId);
+        return next;
+      });
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to remove failed import.');
+    }
+  }, [remoteImportRequest]);
 
   const handleClearFailedRemoteJobs = useCallback(() => {
     setHiddenRemoteIds((prev) => {
