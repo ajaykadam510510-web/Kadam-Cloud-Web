@@ -44,6 +44,8 @@ interface TransfersPanelProps {
   onResumeRemoteJob?: (id: string) => void;
   onCancelRemoteJob?: (id: string) => void;
   onRetryRemoteJob?: (id: string) => void;
+  onDismissRemoteJob?: (id: string) => void;
+  onClearFailedRemoteJobs?: () => void;
 }
 
 function formatSpeed(bytesPerSec: number): string {
@@ -115,6 +117,8 @@ export function TransfersPanel({
   onResumeRemoteJob,
   onCancelRemoteJob,
   onRetryRemoteJob,
+  onDismissRemoteJob,
+  onClearFailedRemoteJobs,
 }: TransfersPanelProps) {
   const [activeTab, setActiveTab] = useState<'transfers' | 'completed'>('transfers');
 
@@ -320,6 +324,18 @@ export function TransfersPanel({
               </button>
             )}
 
+            {isFailed && onDismissRemoteJob && (
+              <button
+                type="button"
+                onClick={() => onDismissRemoteJob(job.id)}
+                title="Remove failed import from this list"
+                aria-label={`Remove failed import ${job.fileName} from list`}
+                className="p-1 rounded text-[#A3A3A3] hover:text-white hover:bg-[#323232]"
+              >
+                <X size={13} />
+              </button>
+            )}
+
             {(isFailed || isCancelled) && onRetryRemoteJob && (
               <button
                 type="button"
@@ -399,6 +415,16 @@ export function TransfersPanel({
           </span>
         )}
       </button>
+      {activeTab === 'transfers' && remoteJobs.some((job) => job.status === 'failed') && onClearFailedRemoteJobs && (
+        <button
+          type="button"
+          onClick={onClearFailedRemoteJobs}
+          className="ml-auto pb-2.5 text-[11.5px] font-semibold text-[#A3A3A3] hover:text-white"
+          title="Remove all failed imports from this list"
+        >
+          Clear failed
+        </button>
+      )}
 
       <button
         type="button"
