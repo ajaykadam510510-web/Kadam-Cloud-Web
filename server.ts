@@ -1112,7 +1112,7 @@ async function startServer() {
         if (!result.ok) return res.status(result.status).json({ error: result.error });
         return res.json({ success: true });
       } catch (err) {
-        return res.status(500).json({ error: sanitizeSupabaseError(err, 'Unable to remove failed import.') });
+        return res.status(500).json({ error: sanitizeSupabaseError(err, 'Unable to remove import.') });
       }
     }
   );
