@@ -534,12 +534,12 @@ export default function App() {
         return next;
       });
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Unable to remove failed import.');
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to remove import.');
     }
   }, [remoteImportRequest]);
 
   const handleClearFailedRemoteJobs = useCallback(async () => {
-    const failedJobs = remoteJobs.filter((job) => job.status === 'failed');
+    const failedJobs = remoteJobs.filter((job) => job.status === 'failed' || job.status === 'cancelled');
     const results = await Promise.allSettled(
       failedJobs.map((job) => remoteImportRequest<{ success: boolean }>(
         `/api/remote-import/jobs/${encodeURIComponent(job.id)}`,
@@ -556,7 +556,7 @@ export default function App() {
       return next;
     });
     if (results.some((result) => result.status === 'rejected')) {
-      setErrorBanner('Some failed imports could not be removed. Please try again.');
+      setErrorBanner('Some failed or cancelled imports could not be removed. Please try again.');
     }
   }, [remoteJobs, remoteImportRequest]);
 
