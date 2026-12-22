@@ -521,6 +521,20 @@ export default function App() {
     [remoteImportRequest]
   );
 
+  const handleDismissFailedRemoteJob = useCallback((jobId: string) => {
+    setHiddenRemoteIds((prev) => new Set(prev).add(jobId));
+  }, []);
+
+  const handleClearFailedRemoteJobs = useCallback(() => {
+    setHiddenRemoteIds((prev) => {
+      const next = new Set(prev);
+      for (const job of remoteJobs) {
+        if (job.status === 'failed') next.add(job.id);
+      }
+      return next;
+    });
+  }, [remoteJobs]);
+
   const handleRemoteJobAction = useCallback(
     async (jobId: string, action: 'pause' | 'resume' | 'cancel' | 'retry') => {
       try {
@@ -1680,6 +1694,8 @@ export default function App() {
         onResumeRemoteJob={(id) => void handleRemoteJobAction(id, 'resume')}
         onCancelRemoteJob={(id) => void handleRemoteJobAction(id, 'cancel')}
         onRetryRemoteJob={(id) => void handleRemoteJobAction(id, 'retry')}
+        onDismissRemoteJob={handleDismissFailedRemoteJob}
+        onClearFailedRemoteJobs={handleClearFailedRemoteJobs}
         onCloseDrawer={() => {
           setTransfersExpandedModal(false);
           setUploadQueue([]);
