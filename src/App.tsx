@@ -538,15 +538,27 @@ export default function App() {
     }
   }, [remoteImportRequest]);
 
-  const handleClearFailedRemoteJobs = useCallback(() => {
+  const handleClearFailedRemoteJobs = useCallback(async () => {
+    const failedJobs = remoteJobs.filter((job) => job.status === 'failed');
+    const results = await Promise.allSettled(
+      failedJobs.map((job) => remoteImportRequest<{ success: boolean }>(
+        `/api/remote-import/jobs/${encodeURIComponent(job.id)}`,
+        { method: 'DELETE' }
+      ))
+    );
+    const removedIds = new Set(
+      failedJobs.filter((_, index) => results[index].status === 'fulfilled').map((job) => job.id)
+    );
+    setRemoteJobs((prev) => prev.filter((job) => !removedIds.has(job.id)));
     setHiddenRemoteIds((prev) => {
       const next = new Set(prev);
-      for (const job of remoteJobs) {
-        if (job.status === 'failed') next.add(job.id);
-      }
+      for (const id of removedIds) next.delete(id);
       return next;
     });
-  }, [remoteJobs]);
+    if (results.some((result) => result.status === 'rejected')) {
+      setErrorBanner('Some failed imports could not be removed. Please try again.');
+    }
+  }, [remoteJobs, remoteImportRequest]);
 
   const handleRemoteJobAction = useCallback(
     async (jobId: string, action: 'pause' | 'resume' | 'cancel' | 'retry') => {
