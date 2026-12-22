@@ -1061,8 +1061,8 @@ export class RemoteImportWorker {
   ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
     const found = await this.getJob(userId, jobId);
     if (!found.ok || !this.supabaseAdmin) return found;
-    if (found.job.status !== 'failed') {
-      return { ok: false, status: 409, error: 'Only failed imports can be removed.' };
+    if (found.job.status !== 'failed' && found.job.status !== 'cancelled') {
+      return { ok: false, status: 409, error: 'Only failed or cancelled imports can be removed.' };
     }
     const { error } = await this.supabaseAdmin
       .from('remote_import_jobs')
@@ -1070,7 +1070,7 @@ export class RemoteImportWorker {
       .eq('id', jobId)
       .eq('user_id', userId);
     if (error) {
-      return { ok: false, status: 500, error: sanitizeSupabaseError(error, 'Unable to remove failed import.') };
+      return { ok: false, status: 500, error: sanitizeSupabaseError(error, 'Unable to remove import.') };
     }
     return { ok: true };
   }
