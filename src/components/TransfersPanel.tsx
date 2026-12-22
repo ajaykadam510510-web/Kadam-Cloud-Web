@@ -324,12 +324,12 @@ export function TransfersPanel({
               </button>
             )}
 
-            {isFailed && onDismissRemoteJob && (
+            {(isFailed || isCancelled) && onDismissRemoteJob && (
               <button
                 type="button"
                 onClick={() => onDismissRemoteJob(job.id)}
-                title="Remove failed import from this list"
-                aria-label={`Remove failed import ${job.fileName} from list`}
+                title="Remove import from this list"
+                aria-label={`Remove import ${job.fileName} from list`}
                 className="p-1 rounded text-[#A3A3A3] hover:text-white hover:bg-[#323232]"
               >
                 <X size={13} />
@@ -415,12 +415,12 @@ export function TransfersPanel({
           </span>
         )}
       </button>
-      {activeTab === 'transfers' && remoteJobs.some((job) => job.status === 'failed') && onClearFailedRemoteJobs && (
+      {activeTab === 'transfers' && remoteJobs.some((job) => job.status === 'failed' || job.status === 'cancelled') && onClearFailedRemoteJobs && (
         <button
           type="button"
           onClick={onClearFailedRemoteJobs}
           className="ml-auto pb-2.5 text-[11.5px] font-semibold text-[#A3A3A3] hover:text-white"
-          title="Remove all failed imports from this list"
+          title="Remove all failed and cancelled imports from this list"
         >
           Clear failed
         </button>
