@@ -1055,6 +1055,26 @@ export class RemoteImportWorker {
     return { ok: true, job: mapRemoteImportRow(data as RemoteImportJobRow) };
   }
 
+  async deleteFailedJob(
+    userId: string,
+    jobId: string
+  ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+    const found = await this.getJob(userId, jobId);
+    if (!found.ok || !this.supabaseAdmin) return found;
+    if (found.job.status !== 'failed') {
+      return { ok: false, status: 409, error: 'Only failed imports can be removed.' };
+    }
+    const { error } = await this.supabaseAdmin
+      .from('remote_import_jobs')
+      .delete()
+      .eq('id', jobId)
+      .eq('user_id', userId);
+    if (error) {
+      return { ok: false, status: 500, error: sanitizeSupabaseError(error, 'Unable to remove failed import.') };
+    }
+    return { ok: true };
+  }
+
   async pauseJob(
     userId: string,
     jobId: string
