@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ClipboardPaste,
   CloudDownload,
+  Film,
   FolderOpen,
   Link2,
   Loader2,
@@ -15,6 +16,7 @@ import { detectFileCategory, formatBytes } from '../lib/format';
 import { buildFolderMap, isFolderTrashed } from '../lib/trashUtils';
 import { FileTypeIcon } from './FileIcon';
 import { UploadDestinationModal } from './UploadDestinationModal';
+import { MovieSearchView } from './MovieSearchView';
 
 interface RemoteImportModalProps {
   open: boolean;
@@ -78,6 +80,7 @@ export function RemoteImportModal({
   onStartImport,
 }: RemoteImportModalProps) {
   const [url, setUrl] = useState('');
+  const [importMode, setImportMode] = useState<'direct' | 'movie'>('direct');
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(initialFolderId);
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
 
@@ -97,6 +100,7 @@ export function RemoteImportModal({
   useEffect(() => {
     if (open) {
       setUrl('');
+      setImportMode('direct');
       setSelectedFolderId(initialFolderId);
       setFolderPickerOpen(false);
       setInspecting(false);
@@ -262,7 +266,7 @@ export function RemoteImportModal({
         aria-modal="true"
         aria-labelledby="remote-import-title"
       >
-        <div className="w-full max-w-[540px] bg-[#1D1D1D] border border-[#323232] rounded-[10px] shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
+        <div className={importMode === "movie" ? "w-full max-w-[960px] bg-[#1D1D1D] border border-[#323232] rounded-[10px] shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]" : "w-full max-w-[540px] bg-[#1D1D1D] border border-[#323232] rounded-[10px] shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]"}>
           {/* Header */}
           <div className="px-5 py-4 border-b border-[#2B2B2B] flex items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -288,8 +292,22 @@ export function RemoteImportModal({
             </button>
           </div>
 
+          {/* Import mode selector */}
+          <div className="px-5 pt-4">
+            <div className="grid grid-cols-2 gap-1 rounded-[7px] bg-[#141414] border border-[#303030] p-1" role="tablist" aria-label="Import method">
+              <button type="button" role="tab" aria-selected={importMode === "direct"} onClick={() => setImportMode("direct")} className={importMode === "direct" ? "h-9 rounded-[5px] bg-[#303030] text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-2" : "h-9 rounded-[5px] text-[#9A9A9A] hover:text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-2"}>
+                <Link2 size={14} /> Direct URL Import
+              </button>
+              <button type="button" role="tab" aria-selected={importMode === "movie"} onClick={() => setImportMode("movie")} className={importMode === "movie" ? "h-9 rounded-[5px] bg-[#303030] text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-2" : "h-9 rounded-[5px] text-[#9A9A9A] hover:text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-2"}>
+                <Film size={14} /> Movie Search
+              </button>
+            </div>
+          </div>
+
           {/* Body */}
           <div className="p-5 space-y-4 overflow-y-auto">
+            {importMode === "direct" ? (
+              <>
             {/* Download URL Input */}
             <div className="space-y-1.5">
               <label
@@ -464,10 +482,23 @@ export function RemoteImportModal({
                 {formatBytes(storageLimitBytes)}
               </p>
             </div>
+              </>
+            ) : (
+              <MovieSearchView
+                folders={folders}
+                initialFolderId={selectedFolderId}
+                remainingQuotaBytes={remainingQuotaBytes}
+                onInspectUrl={onInspectUrl}
+                onResolvePage={onResolvePage}
+                embedded
+                onStartImport={onStartImport}
+                onImportComplete={onClose}
+              />
+            )}
           </div>
 
           {/* Footer */}
-          <div className="px-5 py-3.5 bg-[#191919] border-t border-[#2B2B2B] flex items-center justify-end gap-2.5 shrink-0">
+          {importMode === "direct" && <div className="px-5 py-3.5 bg-[#191919] border-t border-[#2B2B2B] flex items-center justify-end gap-2.5 shrink-0">
             <button
               type="button"
               onClick={onClose}
@@ -499,7 +530,7 @@ export function RemoteImportModal({
                 </>
               )}
             </button>
-          </div>
+          </div>}
         </div>
       </div>
 
