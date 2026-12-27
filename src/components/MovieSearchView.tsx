@@ -113,7 +113,7 @@ async function searchCommonsVideos(term: string): Promise<MovieResult[]> {
     const format = extension === 'mp4' ? 'MP4' : extension === 'mkv' ? 'MKV' : 'WEBM';
     return [{
       identifier: String(page.pageid),
-      title: filename.replace(/\\.[^.]+$/, '').replace(/_/g, ' '),
+      title: filename.replace(/\.[^.]+$/, '').replace(/_/g, ' '),
       description: safeDescription(info.extmetadata?.ImageDescription?.value || ''),
       poster: info.thumburl || '',
       licenseUrl,
