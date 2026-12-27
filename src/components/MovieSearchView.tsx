@@ -77,7 +77,7 @@ export function MovieSearchView({ initialFolderId, remainingQuotaBytes, onInspec
           <button type="button" onClick={() => { setMode('url'); setError(null); }} className={mode === 'url' ? 'h-9 rounded-[5px] bg-[#303030] text-white text-[12px] font-semibold' : 'h-9 rounded-[5px] text-[#9A9A9A] text-[12px] font-semibold'}>Website / Video URL</button>
         </div>
         <section className="rounded-[10px] border border-[#303030] bg-[#1D1D1D] p-4 md:p-5 space-y-3">
-          <label className="block text-[12px] font-medium text-[#D4D4D4]}">{mode === 'title' ? 'Movie name' : 'Website / Video URL'}</label>
+          <label className="block text-[12px] font-medium text-[#D4D4D4]">{mode === 'title' ? 'Movie name' : 'Website / Video URL'}</label>
           <div className="flex flex-col sm:flex-row gap-2">
             <div className="relative min-w-0 flex-1">
               {mode === 'title' ? <Film size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8E8E8E]" /> : <Link2 size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8E8E8E]" />}
