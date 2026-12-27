@@ -8,7 +8,6 @@ import {
   Cloud,
   Crown,
   FolderSymlink,
-  Film,
   Globe,
   Heart,
   Home,
@@ -66,14 +65,13 @@ function ObjectStorageIcon({ size = 18, className = '' }: { size?: number; class
 interface NavItem {
   id: AppPage;
   label: string;
-  icon: typeof Cloud | typeof ObjectStorageIcon | typeof Film;
+  icon: typeof Cloud | typeof ObjectStorageIcon;
   hasChevron?: boolean;
 }
 
 const PRIMARY_NAV: NavItem[] = [
   { id: 'drive', label: 'Cloud drive', icon: Cloud, hasChevron: true },
   { id: 'media', label: 'Media', icon: ImageIcon },
-  { id: 'movie-search', label: 'Movie Search', icon: Film },
   { id: 'shared', label: 'Shared items', icon: FolderSymlink },
   { id: 'devices', label: 'Device centre', icon: MonitorSmartphone },
   { id: 'object-storage', label: 'Object storage', icon: ObjectStorageIcon },

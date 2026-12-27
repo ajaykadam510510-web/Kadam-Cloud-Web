@@ -9,7 +9,6 @@ export type AppPage =
   | 'shared'
   | 'devices'
   | 'object-storage'
-  | 'movie-search'
   | 'recents'
   | 'favourites'
   | 'bin'
