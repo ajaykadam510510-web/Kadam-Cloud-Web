@@ -28,7 +28,6 @@ interface RemoteImportModalProps {
   onCreateFolder: (name: string, parentId: string | null) => Promise<CloudFolder | void>;
   onInspectUrl: (url: string) => Promise<RemoteImportInspectData>;
   onResolvePage: (url: string) => Promise<RemoteImportInspectData[]>;
-  onSearchTitle: (query: string) => Promise<Array<{ title: string; fileName: string; mimeType: string; sizeBytes: number | null; url: string; source: string }>>;
   onStartImport: (params: {
     url: string;
     folderId: string | null;
@@ -78,7 +77,6 @@ export function RemoteImportModal({
   onCreateFolder,
   onInspectUrl,
   onResolvePage,
-  onSearchTitle,
   onStartImport,
 }: RemoteImportModalProps) {
   const [url, setUrl] = useState('');
@@ -492,7 +490,6 @@ export function RemoteImportModal({
                 remainingQuotaBytes={remainingQuotaBytes}
                 onInspectUrl={onInspectUrl}
                 onResolvePage={onResolvePage}
-                onSearchTitle={onSearchTitle}
                 embedded
                 onStartImport={onStartImport}
                 onImportComplete={onClose}
