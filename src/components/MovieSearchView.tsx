@@ -57,14 +57,14 @@ function getQuality(name: string): string {
 }
 
 function toBytes(value?: string): number | null {
-  if (!value || !/^\\d+$/.test(value)) return null;
+  if (!value || !/^\d+$/.test(value)) return null;
   const size = Number(value);
   return Number.isSafeInteger(size) && size >= 0 ? size : null;
 }
 
 function safeDescription(value?: string | string[]): string {
   const text = Array.isArray(value) ? value.join(' ') : value || '';
-  return text.replace(/<[^>]*>/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 420);
+  return text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 420);
 }
 
 function toVariant(identifier: string, file: ArchiveFile): MovieVariant | null {
@@ -123,7 +123,7 @@ export function MovieSearchView({
     try {
       window.localStorage.setItem('kadam_movie_source_url_v1', sourceUrl.trim());
       const searchUrl = new URL('https://archive.org/advancedsearch.php');
-      searchUrl.searchParams.set('q', `mediatype:movies AND title:(${term.replace(/[()+\\[\\]{}"]/g, ' ')})`);
+      searchUrl.searchParams.set('q', `mediatype:movies AND title:"${term.replace(/["\\]/g, ' ')}"`);
       searchUrl.searchParams.append('fl[]', 'identifier');
       searchUrl.searchParams.append('fl[]', 'title');
       searchUrl.searchParams.append('fl[]', 'year');
