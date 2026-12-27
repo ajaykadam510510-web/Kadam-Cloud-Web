@@ -67,6 +67,7 @@ const PAGE_SCOPE_LABELS: Record<AppPage, string> = {
   shared: 'Shared items',
   devices: 'Device centre',
   'object-storage': 'Object storage',
+  'movie-search': 'Movie Search',
   recents: 'Recents',
   favourites: 'Favourites',
   bin: 'Rubbish bin',
