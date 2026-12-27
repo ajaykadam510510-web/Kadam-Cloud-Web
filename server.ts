@@ -1052,6 +1052,22 @@ async function startServer() {
   );
 
   app.post(
+    '/api/remote-import/resolve-page',
+    requireSupabaseAuth,
+    remoteImportInspectLimiter,
+    async (req: AuthedRequest, res) => {
+      try {
+        const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { url?: unknown };
+        const result = await remoteImportWorker.resolvePublicVideoPage(body.url);
+        if (!result.ok) return res.status(result.status).json({ error: result.error });
+        return res.json({ candidates: result.data });
+      } catch (err) {
+        return res.status(500).json({ error: sanitizeSupabaseError(err, 'Unable to inspect public webpage.') });
+      }
+    }
+  );
+
+  app.post(
     '/api/remote-import/jobs',
     requireSupabaseAuth,
     remoteImportCreateLimiter,
