@@ -82,6 +82,50 @@ function toVariant(identifier: string, file: ArchiveFile): MovieVariant | null {
   };
 }
 
+
+async function searchCommonsVideos(term: string): Promise<MovieResult[]> {
+  const api = new URL('https://commons.wikimedia.org/w/api.php');
+  api.searchParams.set('action', 'query');
+  api.searchParams.set('generator', 'search');
+  api.searchParams.set('gsrsearch', `filemime:video "${term.replace(/["\\\\]/g, ' ')}"`);
+  api.searchParams.set('gsrnamespace', '6');
+  api.searchParams.set('gsrlimit', '12');
+  api.searchParams.set('prop', 'imageinfo');
+  api.searchParams.set('iiprop', 'url|size|mime|extmetadata');
+  api.searchParams.set('iiurlwidth', '240');
+  api.searchParams.set('format', 'json');
+  api.searchParams.set('origin', '*');
+  const response = await fetch(api.toString());
+  if (!response.ok) throw new Error('Wikimedia Commons search failed. Please try again.');
+  const payload = await response.json() as { query?: { pages?: Record<string, {
+    pageid: number; title: string;
+    imageinfo?: Array<{ url?: string; thumburl?: string; size?: number; mime?: string; extmetadata?: Record<string, { value?: string }> }>;
+  }> } };
+  return Object.values(payload.query?.pages || {}).flatMap((page): MovieResult[] => {
+    const info = page.imageinfo?.[0];
+    if (!info?.url) return [];
+    const filename = page.title.replace(/^File:/i, '');
+    const extension = filename.split('.').pop()?.toLowerCase();
+    if (extension !== 'mp4' && extension !== 'mkv' && extension !== 'webm') return [];
+    const licenseUrl = info.extmetadata?.LicenseUrl?.value || '';
+    const licenseName = info.extmetadata?.LicenseShortName?.value || info.extmetadata?.UsageTerms?.value || '';
+    if (!isPermissiveLicense(`${licenseUrl} ${licenseName}`)) return [];
+    const format = extension === 'mp4' ? 'MP4' : extension === 'mkv' ? 'MKV' : 'WEBM';
+    return [{
+      identifier: String(page.pageid),
+      title: filename.replace(/\.[^.]+$/, '').replace(/_/g, ' '),
+      description: safeDescription(info.extmetadata?.ImageDescription?.value || ''),
+      poster: info.thumburl || '',
+      licenseUrl,
+      variants: [{
+        name: filename, url: info.url,
+        sizeBytes: typeof info.size === 'number' && Number.isSafeInteger(info.size) ? info.size : null,
+        format, quality: getQuality(filename),
+      }],
+    }];
+  });
+}
+
 export function MovieSearchView({
   folders,
   initialFolderId,
@@ -105,7 +149,7 @@ export function MovieSearchView({
   const sourceSupported = useMemo(() => {
     try {
       const parsed = new URL(sourceUrl.trim());
-      return parsed.protocol === 'https:' && (parsed.hostname === 'archive.org' || parsed.hostname === 'www.archive.org');
+      return parsed.protocol === 'https:' && ['archive.org', 'www.archive.org', 'commons.wikimedia.org'].includes(parsed.hostname);
     } catch { return false; }
   }, [sourceUrl]);
 
@@ -117,7 +161,7 @@ export function MovieSearchView({
     const term = query.trim();
     if (!term) { setError('Movie name enter kara.'); return; }
     if (!sourceSupported) {
-      setError('या पहिल्या आवृत्तीत Internet Archive (archive.org) हा कायदेशीर/public-domain source समर्थित आहे. इतर domains साठी स्वतंत्र verified adapter आवश्यक आहे.');
+      setError('या आवृत्तीत Internet Archive आणि Wikimedia Commons हे verified sources समर्थित आहेत.');
       return;
     }
     setLoading(true);
@@ -126,41 +170,47 @@ export function MovieSearchView({
     setResults([]);
     try {
       window.localStorage.setItem('kadam_movie_source_url_v1', sourceUrl.trim());
-      const searchUrl = new URL('https://archive.org/advancedsearch.php');
-      searchUrl.searchParams.set('q', `mediatype:movies AND title:"${term.replace(/["\\]/g, ' ')}"`);
-      searchUrl.searchParams.append('fl[]', 'identifier');
-      searchUrl.searchParams.append('fl[]', 'title');
-      searchUrl.searchParams.append('fl[]', 'year');
-      searchUrl.searchParams.set('rows', '12');
-      searchUrl.searchParams.set('output', 'json');
-      const response = await fetch(searchUrl.toString());
-      if (!response.ok) throw new Error('Source search failed. Please try again.');
-      const payload = await response.json() as { response?: { docs?: Array<{ identifier: string; title?: string; year?: string | number }> } };
-      const docs = payload.response?.docs || [];
-      const metadataResults: Array<MovieResult | null> = await Promise.all(docs.slice(0, 12).map(async (doc): Promise<MovieResult | null> => {
-        try {
-          const metaResponse = await fetch(`https://archive.org/metadata/${encodeURIComponent(doc.identifier)}`);
-          if (!metaResponse.ok) return null;
-          const metadata = await metaResponse.json() as ArchiveMetadata;
-          const licenseUrl = metadata.metadata?.licenseurl || '';
-          if (!isPermissiveLicense(licenseUrl)) return null;
-          const variants = (metadata.files || [])
-            .map((file) => toVariant(doc.identifier, file))
-            .filter((file): file is MovieVariant => Boolean(file))
-            .sort((a, b) => (b.sizeBytes || 0) - (a.sizeBytes || 0));
-          if (variants.length === 0) return null;
-          return {
-            identifier: doc.identifier,
-            title: metadata.metadata?.title || doc.title || doc.identifier,
-            year: String(metadata.metadata?.year || doc.year || ''),
-            description: safeDescription(metadata.metadata?.description),
-            poster: `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`,
-            licenseUrl,
-            variants,
-          } as MovieResult;
-        } catch { return null; }
-      }));
-      const validResults = metadataResults.filter((item): item is MovieResult => item !== null);
+      const parsedSource = new URL(sourceUrl.trim());
+      let validResults: MovieResult[];
+      if (parsedSource.hostname === 'commons.wikimedia.org') {
+        validResults = await searchCommonsVideos(term);
+      } else {
+        const searchUrl = new URL('https://archive.org/advancedsearch.php');
+        searchUrl.searchParams.set('q', `mediatype:movies AND title:"${term.replace(/["\\\\]/g, ' ')}"`);
+        searchUrl.searchParams.append('fl[]', 'identifier');
+        searchUrl.searchParams.append('fl[]', 'title');
+        searchUrl.searchParams.append('fl[]', 'year');
+        searchUrl.searchParams.set('rows', '12');
+        searchUrl.searchParams.set('output', 'json');
+        const response = await fetch(searchUrl.toString());
+        if (!response.ok) throw new Error('Source search failed. Please try again.');
+        const payload = await response.json() as { response?: { docs?: Array<{ identifier: string; title?: string; year?: string | number }> } };
+        const docs = payload.response?.docs || [];
+        const metadataResults: Array<MovieResult | null> = await Promise.all(docs.slice(0, 12).map(async (doc): Promise<MovieResult | null> => {
+          try {
+            const metaResponse = await fetch(`https://archive.org/metadata/${encodeURIComponent(doc.identifier)}`);
+            if (!metaResponse.ok) return null;
+            const metadata = await metaResponse.json() as ArchiveMetadata;
+            const licenseUrl = metadata.metadata?.licenseurl || '';
+            if (!isPermissiveLicense(licenseUrl)) return null;
+            const variants = (metadata.files || [])
+              .map((file) => toVariant(doc.identifier, file))
+              .filter((file): file is MovieVariant => Boolean(file))
+              .sort((a, b) => (b.sizeBytes || 0) - (a.sizeBytes || 0));
+            if (variants.length === 0) return null;
+            return {
+              identifier: doc.identifier,
+              title: metadata.metadata?.title || doc.title || doc.identifier,
+              year: String(metadata.metadata?.year || doc.year || ''),
+              description: safeDescription(metadata.metadata?.description),
+              poster: `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`,
+              licenseUrl,
+              variants,
+            } as MovieResult;
+          } catch { return null; }
+        }));
+        validResults = metadataResults.filter((item): item is MovieResult => item !== null);
+      }
       setResults(validResults);
       if (validResults.length === 0) setNotice('या नावासाठी परवानगी स्पष्ट असलेली MP4/MKV/WebM फाइल सापडली नाही.');
     } catch (err) {
@@ -213,7 +263,7 @@ export function MovieSearchView({
             <Globe2 size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8E8E8E]" />
             <input id="movie-source-url" type="url" value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} placeholder="https://archive.org" className="h-10 w-full rounded-[6px] border border-[#383838] bg-[#141414] pl-9 pr-3 text-[13px] text-white outline-none focus:border-[#D91B23]" />
           </div>
-          <p className="text-[11px] text-[#8E8E8E]">सध्या Internet Archive मधील public-domain / स्पष्ट Creative Commons license असलेले titles तपासले जातात. URL save राहील.</p>
+          <p className="text-[11px] text-[#8E8E8E]">Internet Archive आणि Wikimedia Commons वरील स्पष्ट public-domain / Creative Commons license असलेले videos तपासले जातात. URL save राहील.</p>
           <label className="block text-[12px] font-medium text-[#D4D4D4]" htmlFor="movie-search-query">Movie name</label>
           <div className="flex flex-col sm:flex-row gap-2">
             <input id="movie-search-query" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !loading) void searchMovies(); }} placeholder="Movie name search kara..." className="h-10 min-w-0 flex-1 rounded-[6px] border border-[#383838] bg-[#141414] px-3 text-[13px] text-white outline-none focus:border-[#D91B23]" />
@@ -264,7 +314,7 @@ export function MovieSearchView({
             </div>
           </div>
         )}
-        <div className="text-[11px] text-[#777]">Import destination: {folderLabel}. Only content with a recognized public-domain or Creative Commons license is shown. Check the source license terms before use.</div>
+        <div className="text-[11px] text-[#777]">Import destination: {folderLabel}. Only verified Internet Archive / Wikimedia Commons content with a recognized public-domain or Creative Commons license is shown. Check the source license terms before use.</div>
       </div>
     </div>
   );
