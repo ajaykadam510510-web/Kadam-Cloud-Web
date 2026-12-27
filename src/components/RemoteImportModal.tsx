@@ -26,7 +26,8 @@ interface RemoteImportModalProps {
   storageLimitBytes: number;
   onClose: () => void;
   onCreateFolder: (name: string, parentId: string | null) => Promise<CloudFolder | void>;
-  onInspectUrl: (url: string) => Promise<RemoteImportInspectData>;\n  onResolvePage: (url: string) => Promise<RemoteImportInspectData[]>;
+  onInspectUrl: (url: string) => Promise<RemoteImportInspectData>;
+  onResolvePage: (url: string) => Promise<RemoteImportInspectData[]>;
   onStartImport: (params: {
     url: string;
     folderId: string | null;
@@ -75,6 +76,7 @@ export function RemoteImportModal({
   onClose,
   onCreateFolder,
   onInspectUrl,
+  onResolvePage,
   onStartImport,
 }: RemoteImportModalProps) {
   const [url, setUrl] = useState('');
@@ -83,7 +85,9 @@ export function RemoteImportModal({
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
 
   const [inspecting, setInspecting] = useState(false);
-  const [inspectResult, setInspectResult] = useState<RemoteImportInspectData | null>(null);\n  const [pageCandidates, setPageCandidates] = useState<RemoteImportInspectData[]>([]);\n  const [selectedCandidate, setSelectedCandidate] = useState(0);
+  const [inspectResult, setInspectResult] = useState<RemoteImportInspectData | null>(null);
+  const [pageCandidates, setPageCandidates] = useState<RemoteImportInspectData[]>([]);
+  const [selectedCandidate, setSelectedCandidate] = useState(0);
   const [fileNameDraft, setFileNameDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [pasteFeedback, setPasteFeedback] = useState<string | null>(null);
@@ -101,6 +105,8 @@ export function RemoteImportModal({
       setFolderPickerOpen(false);
       setInspecting(false);
       setInspectResult(null);
+      setPageCandidates([]);
+      setSelectedCandidate(0);
       setFileNameDraft('');
       setError(null);
       setPasteFeedback(null);
@@ -166,13 +172,24 @@ export function RemoteImportModal({
 
     setInspecting(true);
     setError(null);
+    setPageCandidates([]);
+    setSelectedCandidate(0);
     try {
-      const data = await onInspectUrl(trimmed);
-      setInspectResult(data);
-      setFileNameDraft(data.fileName);
+      try {
+        const data = await onInspectUrl(trimmed);
+        setInspectResult(data);
+        setFileNameDraft(data.fileName);
+      } catch (directError) {
+        const candidates = await onResolvePage(trimmed);
+        if (!candidates.length) throw directError;
+        setPageCandidates(candidates);
+        setInspectResult(candidates[0]);
+        setFileNameDraft(candidates[0].fileName);
+      }
       lastInspectedRef.current = trimmed;
     } catch (err) {
       setInspectResult(null);
+      setPageCandidates([]);
       setError(err instanceof Error ? err.message : 'Unable to inspect download URL.');
     } finally {
       setInspecting(false);
@@ -223,7 +240,7 @@ export function RemoteImportModal({
     setError(null);
     try {
       await onStartImport({
-        url: trimmed,
+        url: inspectResult?.finalUrl || trimmed,
         folderId: selectedFolderId,
         fileName: fileNameDraft.trim() || undefined,
       });
@@ -316,6 +333,8 @@ export function RemoteImportModal({
                       setError(null);
                       if (next.trim() !== lastInspectedRef.current) {
                         setInspectResult(null);
+                        setPageCandidates([]);
+                        setSelectedCandidate(0);
                       }
                     }}
                     onKeyDown={(e) => {
