@@ -806,8 +806,10 @@ export class RemoteImportWorker {
         } catch { /* malformed metadata is ignored */ }
       };
       const readAttr = (tag: string, name: string) => {
-        const match = tag.match(new RegExp(name + '="([^"]*)"', 'i')) || tag.match(new RegExp(name + "='([^']*)'", 'i')) || tag.match(new RegExp(name + '=([^\\s>]+)', 'i'));
-        return match?.[1] || '';
+        const doubleQuoted = new RegExp(name + '="([^"]*)"', 'i').exec(tag);
+        const singleQuoted = new RegExp(name + "='([^']*)'", 'i').exec(tag);
+        const unquoted = new RegExp(name + '=([^\\s>]+)', 'i').exec(tag);
+        return doubleQuoted?.[1] || singleQuoted?.[1] || unquoted?.[1] || '';
       };
       for (const match of html.matchAll(/<(?:video|source)\b[^>]*>/gi)) addCandidate(readAttr(match[0], 'src'));
       for (const match of html.matchAll(/<meta\b[^>]*>/gi)) {
@@ -834,35 +836,6 @@ export class RemoteImportWorker {
         opened.response.resume();
         opened.request.destroy();
       }
-    }
-  }
-
-  private async verifyFolderOwnership(');
-        const match = new RegExp('(?:^|\\s)' + escaped + '\\s*=\\s*(?:"([^"]*)"|\\'([^\\']*)\\'|([^\\s>]+))', 'i').exec(tag);
-        return match?.[1] || match?.[2] || match?.[3] || '';
-      };
-      for (const match of html.matchAll(/<(?:video|source)\\b[^>]*>/gi)) addCandidate(readAttr(match[0], 'src'));
-      for (const match of html.matchAll(/<meta\\b[^>]*>/gi)) {
-        const tag = match[0];
-        const key = (readAttr(tag, 'property') || readAttr(tag, 'name')).toLowerCase();
-        if (['og:video', 'og:video:url', 'og:video:secure_url', 'twitter:player:stream'].includes(key)) {
-          addCandidate(readAttr(tag, 'content'));
-        }
-      }
-      for (const match of html.matchAll(/"contentUrl"\\s*:\\s*"([^"]+)"/gi)) addCandidate(match[1]);
-      const checked: RemoteImportInspectResult[] = [];
-      for (const candidate of [...candidates].slice(0, 8)) {
-        const result = await this.inspectUrl(candidate);
-        if (result.ok && result.data.mimeType.startsWith('video/')) checked.push(result.data);
-      }
-      if (!checked.length) {
-        return { ok: false, status: 404, error: 'No directly downloadable public video was exposed by this page. Login-only, DRM-protected, and script-hidden streams are not supported.' };
-      }
-      return { ok: true, data: checked };
-    } catch (err) {
-      return { ok: false, status: 400, error: err instanceof Error ? err.message : 'Unable to inspect public webpage.' };
-    } finally {
-      if (opened) { opened.response.resume(); opened.request.destroy(); }
     }
   }
 
