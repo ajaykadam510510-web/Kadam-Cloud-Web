@@ -488,6 +488,8 @@ export function RemoteImportModal({
                 folders={folders}
                 initialFolderId={selectedFolderId}
                 remainingQuotaBytes={remainingQuotaBytes}
+                onInspectUrl={onInspectUrl}
+                onResolvePage={onResolvePage}
                 embedded
                 onStartImport={onStartImport}
                 onImportComplete={onClose}
