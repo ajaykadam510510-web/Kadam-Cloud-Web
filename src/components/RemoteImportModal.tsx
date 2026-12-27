@@ -97,7 +97,6 @@ export function RemoteImportModal({
   useEffect(() => {
     if (open) {
       setUrl('');
-      setImportMode('direct');
       setSelectedFolderId(initialFolderId);
       setFolderPickerOpen(false);
       setInspecting(false);
