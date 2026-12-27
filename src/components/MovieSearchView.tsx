@@ -133,7 +133,7 @@ export function MovieSearchView({
       if (!response.ok) throw new Error('Source search failed. Please try again.');
       const payload = await response.json() as { response?: { docs?: Array<{ identifier: string; title?: string; year?: string | number }> } };
       const docs = payload.response?.docs || [];
-      const metadataResults = await Promise.all(docs.slice(0, 12).map(async (doc) => {
+      const metadataResults: Array<MovieResult | null> = await Promise.all(docs.slice(0, 12).map(async (doc): Promise<MovieResult | null> => {
         try {
           const metaResponse = await fetch(`https://archive.org/metadata/${encodeURIComponent(doc.identifier)}`);
           if (!metaResponse.ok) return null;
@@ -153,10 +153,10 @@ export function MovieSearchView({
             poster: `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`,
             licenseUrl,
             variants,
-          } satisfies MovieResult;
+          } as MovieResult;
         } catch { return null; }
       }));
-      const validResults = metadataResults.filter((item): item is MovieResult => Boolean(item));
+      const validResults = metadataResults.filter((item): item is MovieResult => item !== null);
       setResults(validResults);
       if (validResults.length === 0) setNotice('या नावासाठी परवानगी स्पष्ट असलेली MP4/MKV/WebM फाइल सापडली नाही.');
     } catch (err) {
