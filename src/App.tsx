@@ -512,17 +512,6 @@ export default function App() {
     [remoteImportRequest]
   );
 
-  const handleSearchMovieTitle = useCallback(
-    async (query: string) => {
-      const data = await remoteImportRequest<{ results: Array<{ title: string; fileName: string; mimeType: string; sizeBytes: number | null; url: string; source: string }> }>('/api/remote-import/search-title', {
-        method: 'POST',
-        body: JSON.stringify({ query }),
-      });
-      return data.results || [];
-    },
-    [remoteImportRequest]
-  );
-
   const handleStartRemoteImport = useCallback(
     async (params: { url: string; folderId: string | null; fileName?: string }) => {
       const data = await remoteImportRequest<{ job: RemoteImportJob }>('/api/remote-import/jobs', {
@@ -1776,7 +1765,6 @@ export default function App() {
         }}
         onInspectUrl={handleInspectRemoteUrl}
         onResolvePage={handleResolveRemotePage}
-        onSearchTitle={handleSearchMovieTitle}
         onStartImport={handleStartRemoteImport}
       />
 
