@@ -1020,6 +1020,60 @@ async function startServer() {
     }
   );
 
+  // Search public-domain / openly licensed video catalog (Internet Archive).
+  app.post(
+    '/api/remote-import/search-title',
+    requireSupabaseAuth,
+    remoteImportInspectLimiter,
+    async (req: AuthedRequest, res) => {
+      const raw = (req.body && typeof req.body === 'object' ? (req.body as { query?: unknown }).query : '');
+      const query = typeof raw === 'string' ? raw.trim().slice(0, 120) : '';
+      if (query.length < 2) return res.status(400).json({ error: 'Enter at least 2 characters.' });
+      try {
+        const endpoint = new URL('https://archive.org/advancedsearch.php');
+        endpoint.searchParams.set('q', `title:(${query.replace(/[+\-!(){}\[\]^"~*?:\\/]/g, ' ')} ) AND mediatype:movies`);
+        endpoint.searchParams.set('fl[]', 'identifier');
+        endpoint.searchParams.append('fl[]', 'title');
+        endpoint.searchParams.set('rows', '20');
+        endpoint.searchParams.set('page', '1');
+        endpoint.searchParams.set('output', 'json');
+        const response = await fetch(endpoint, { headers: { 'User-Agent': 'KadamCloud/1.0 public-media-search' }, signal: AbortSignal.timeout(12000) });
+        if (!response.ok) return res.status(502).json({ error: 'Public video catalog is temporarily unavailable.' });
+        const payload = await response.json() as { response?: { docs?: Array<{ identifier?: string; title?: string }> } };
+        const docs = payload.response?.docs || [];
+        const results = await Promise.all(docs.slice(0, 20).map(async (doc) => {
+          const identifier = String(doc.identifier || '');
+          if (!/^[a-zA-Z0-9._-]{1,160}$/.test(identifier)) return null;
+          try {
+            const metaRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(identifier)}`, { signal: AbortSignal.timeout(9000) });
+            if (!metaRes.ok) return null;
+            const meta = await metaRes.json() as { files?: Array<{ name?: string; format?: string; size?: string }> };
+            const files = (meta.files || []).filter((f) => {
+              const name = String(f.name || '');
+              return /\.(mp4|webm|ogv)$/i.test(name) && !/sample|thumb|preview/i.test(name);
+            }).slice(0, 5);
+            return files.map((file) => {
+              const name = String(file.name || '');
+              const size = Number(file.size);
+              return {
+                title: String(doc.title || identifier),
+                identifier,
+                fileName: name.split('/').pop() || name,
+                mimeType: /\.webm$/i.test(name) ? 'video/webm' : /\.ogv$/i.test(name) ? 'video/ogg' : 'video/mp4',
+                sizeBytes: Number.isFinite(size) && size > 0 ? size : null,
+                url: `https://archive.org/download/${encodeURIComponent(identifier)}/${name.split('/').map(encodeURIComponent).join('/')}`,
+                source: 'Internet Archive',
+              };
+            });
+          } catch { return null; }
+        }));
+        return res.json({ results: results.flat().filter(Boolean).slice(0, 40) });
+      } catch {
+        return res.status(502).json({ error: 'Unable to search the public video catalog right now.' });
+      }
+    }
+  );
+
   // Remote Import (Server-to-Cloud Download) — SSRF-protected, authenticated, rate-limited
   app.post(
     '/api/remote-import/inspect',
