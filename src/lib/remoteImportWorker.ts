@@ -806,7 +806,7 @@ export class RemoteImportWorker {
         } catch { /* malformed metadata is ignored */ }
       };
       const readAttr = (tag: string, name: string) => {
-        const match = new RegExp('(?:^|\\s)' + name + '\\s*=\\s*(?:"([^"]*)"|\\'([^\\']*)\\'|([^\\s>]+))', 'i').exec(tag);
+        const match = new RegExp("(?:^|\\s)" + name + "\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))", "i").exec(tag);
         return match?.[1] || match?.[2] || match?.[3] || '';
       };
       for (const match of html.matchAll(/<(?:video|source)\b[^>]*>/gi)) addCandidate(readAttr(match[0], 'src'));
