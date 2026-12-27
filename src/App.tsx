@@ -48,7 +48,6 @@ import {
   UploadDestinationModal,
 } from './components/UploadDestinationModal';
 import { RemoteImportModal } from './components/RemoteImportModal';
-import { MovieSearchView } from './components/MovieSearchView';
 import {
   buildFolderMap,
   getDisplayFileName,
@@ -1604,15 +1603,6 @@ export default function App() {
             onUploadToFolder={async (pickedFiles, folderId) => {
               await handleUploadFiles(pickedFiles, folderId);
             }}
-          />
-        )}
-
-        {activePage === 'movie-search' && (
-          <MovieSearchView
-            folders={folders}
-            initialFolderId={currentFolderId}
-            remainingQuotaBytes={Math.max(0, storageLimitBytes - usedBytes)}
-            onStartImport={handleStartRemoteImport}
           />
         )}
 
