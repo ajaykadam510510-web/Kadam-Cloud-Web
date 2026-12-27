@@ -1031,7 +1031,7 @@ async function startServer() {
       if (query.length < 2) return res.status(400).json({ error: 'Enter at least 2 characters.' });
       try {
         const endpoint = new URL('https://archive.org/advancedsearch.php');
-        endpoint.searchParams.set('q', `title:(${query.replace(/[^\\p{L}\\p{N}\\s]/gu, ' ')} ) AND mediatype:movies`);
+        endpoint.searchParams.set('q', `title:(${query.replace(/[^\p{L}\p{N}\s]/gu, ' ')} ) AND mediatype:movies`);
         endpoint.searchParams.set('fl[]', 'identifier');
         endpoint.searchParams.append('fl[]', 'title');
         endpoint.searchParams.set('rows', '20');
