@@ -47,7 +47,6 @@ import {
   shouldSkipDropDestinationPrompt,
   UploadDestinationModal,
 } from './components/UploadDestinationModal';
-import { RemoteImportModal } from './components/RemoteImportModal';
 import {
   buildFolderMap,
   getDisplayFileName,
@@ -1326,9 +1325,6 @@ export default function App() {
             onUploadFiles={handleUploadFiles}
             onDropFiles={handleDropFiles}
             onOpenNewFolder={() => setNewFolderOpen(true)}
-            onOpenRemoteImport={
-              activePage === 'drive' ? () => setRemoteImportOpen(true) : undefined
-            }
             onToggleFolderFavorite={handleToggleFolderFavorite}
             onToggleFileFavorite={handleToggleFileFavorite}
             onRenameFolder={(folder) =>
@@ -1749,23 +1745,6 @@ export default function App() {
             return next;
           });
         }}
-      />
-
-      <RemoteImportModal
-        open={remoteImportOpen}
-        folders={folders}
-        initialFolderId={currentFolderId}
-        remainingQuotaBytes={Math.max(0, storageLimitBytes - usedBytes)}
-        storageLimitBytes={storageLimitBytes}
-        onClose={() => setRemoteImportOpen(false)}
-        onCreateFolder={async (name, parentId) => {
-          const created = await cloudClient.createFolder(profile.id, name, parentId);
-          await loadWorkspace(profile.id);
-          return created;
-        }}
-        onInspectUrl={handleInspectRemoteUrl}
-        onResolvePage={handleResolveRemotePage}
-        onStartImport={handleStartRemoteImport}
       />
 
       <UploadDestinationModal
