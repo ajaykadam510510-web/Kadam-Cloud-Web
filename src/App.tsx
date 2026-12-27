@@ -1611,7 +1611,7 @@ export default function App() {
           <MovieSearchView
             folders={folders}
             initialFolderId={currentFolderId}
-            remainingQuotaBytes={remainingQuotaBytes}
+            remainingQuotaBytes={Math.max(0, storageLimitBytes - usedBytes)}
             onStartImport={handleStartRemoteImport}
           />
         )}
