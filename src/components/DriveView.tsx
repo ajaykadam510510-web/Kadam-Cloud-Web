@@ -1517,20 +1517,7 @@ export function DriveView({
               <FolderPlus size={21} strokeWidth={1.8} className="text-[#E5E5E5]" />
               <span>New folder</span>
             </button>
-            {onOpenRemoteImport && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMobilePlusOpen(false);
-                  onOpenRemoteImport();
-                }}
-                className="w-full min-h-[54px] flex items-center gap-4 text-left text-[16px] text-white active:bg-[#292929] rounded-[10px] px-2 -mx-2"
-              >
-                <CloudDownload size={21} strokeWidth={1.8} className="text-[#E5E5E5]" />
-                <span>Remote Import</span>
-              </button>
-            )}
-          </div>
+                      </div>
         </MobileBottomSheet>
 
         {/* Mobile View & Sort Bottom Sheet matching reference 632bcfdf */}
@@ -1851,18 +1838,7 @@ export function DriveView({
             <span>New folder</span>
           </button>
 
-          {onOpenRemoteImport && (
-            <button
-              type="button"
-              data-kc-secondary-btn="true"
-              onClick={onOpenRemoteImport}
-              className="h-[36px] px-4 rounded-[4px] bg-[#2B2B2B] hover:bg-[#383838] text-white font-semibold text-[13.5px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
-            >
-              <CloudDownload size={16} strokeWidth={2} />
-              <span>Remote Import</span>
-            </button>
-          )}
-        </div>
+                  </div>
       )}
 
       {/* Title / Breadcrumb Row */}
