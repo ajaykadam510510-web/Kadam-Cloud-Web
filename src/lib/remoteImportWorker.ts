@@ -751,6 +751,87 @@ export class RemoteImportWorker {
     }
   }
 
+  /** Resolves only video URLs explicitly exposed in public HTML; no script execution or access-control bypass. */
+  async resolvePublicVideoPage(rawUrl: unknown): Promise<
+    | { ok: true; data: Array<RemoteImportInspectResult> }
+    | { ok: false; status: number; error: string }
+  > {
+    const syntax = validateRemoteUrlSyntax(rawUrl, {
+      allowHttp: this.allowHttpForTesting,
+      allowedPorts: this.allowHttpForTesting ? [443, 80, ...extractPortIfAllowed(String(rawUrl || ''), true)] : [443],
+    });
+    if (!syntax.ok) return { ok: false, status: 400, error: syntax.error };
+    let opened: OpenedRemoteStream | null = null;
+    try {
+      opened = await openSafeRemoteRequest({
+        rawUrl: syntax.normalizedUrl, method: 'GET',
+        extraHeaders: { Accept: 'text/html,application/xhtml+xml;q=0.9' },
+        connectTimeoutMs: this.connectTimeoutMs, readTimeoutMs: Math.min(this.readTimeoutMs, 12_000),
+        allowHttp: this.allowHttpForTesting, lookupFn: this.hostLookupFn,
+      });
+      if (opened.statusCode < 200 || opened.statusCode >= 300) {
+        return { ok: false, status: 400, error: `Website returned HTTP ${opened.statusCode}.` };
+      }
+      const contentType = normalizeMimeType(headerToString(opened.headers['content-type']));
+      if (!contentType.startsWith('text/html') && !contentType.startsWith('application/xhtml')) {
+        return { ok: false, status: 400, error: 'This is not a public HTML page. Paste a direct media URL instead.' };
+      }
+      const declaredLength = parseContentLength(opened.headers);
+      if (declaredLength !== null && declaredLength > 512 * 1024) {
+        return { ok: false, status: 413, error: 'Page exceeds the safe 512 KB inspection limit.' };
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      for await (const chunk of opened.response) {
+        const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        total += part.length;
+        if (total > 512 * 1024) {
+          opened.request.destroy();
+          return { ok: false, status: 413, error: 'Page exceeds the safe 512 KB inspection limit.' };
+        }
+        chunks.push(part);
+      }
+      const html = Buffer.concat(chunks).toString('utf8');
+      const candidates = new Set<string>();
+      const addCandidate = (raw: string) => {
+        const value = raw.replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').trim();
+        if (!value || value.length > 2048 || /^(data|blob|javascript):/i.test(value)) return;
+        try {
+          const resolved = new URL(value, opened!.finalUrl);
+          if (resolved.protocol === 'https:' && !resolved.username && !resolved.password &&
+              resolved.toString() !== opened!.finalUrl.toString()) candidates.add(resolved.toString());
+        } catch { /* malformed metadata is ignored */ }
+      };
+      const readAttr = (tag: string, name: string) => {
+        const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\  private async verifyFolderOwnership(');
+        const match = new RegExp('(?:^|\\s)' + escaped + '\\s*=\\s*(?:"([^"]*)"|\\'([^\\']*)\\'|([^\\s>]+))', 'i').exec(tag);
+        return match?.[1] || match?.[2] || match?.[3] || '';
+      };
+      for (const match of html.matchAll(/<(?:video|source)\\b[^>]*>/gi)) addCandidate(readAttr(match[0], 'src'));
+      for (const match of html.matchAll(/<meta\\b[^>]*>/gi)) {
+        const tag = match[0];
+        const key = (readAttr(tag, 'property') || readAttr(tag, 'name')).toLowerCase();
+        if (['og:video', 'og:video:url', 'og:video:secure_url', 'twitter:player:stream'].includes(key)) {
+          addCandidate(readAttr(tag, 'content'));
+        }
+      }
+      for (const match of html.matchAll(/"contentUrl"\\s*:\\s*"([^"]+)"/gi)) addCandidate(match[1]);
+      const checked: RemoteImportInspectResult[] = [];
+      for (const candidate of [...candidates].slice(0, 8)) {
+        const result = await this.inspectUrl(candidate);
+        if (result.ok && result.data.mimeType.startsWith('video/')) checked.push(result.data);
+      }
+      if (!checked.length) {
+        return { ok: false, status: 404, error: 'No directly downloadable public video was exposed by this page. Login-only, DRM-protected, and script-hidden streams are not supported.' };
+      }
+      return { ok: true, data: checked };
+    } catch (err) {
+      return { ok: false, status: 400, error: err instanceof Error ? err.message : 'Unable to inspect public webpage.' };
+    } finally {
+      if (opened) { opened.response.resume(); opened.request.destroy(); }
+    }
+  }
+
   private async verifyFolderOwnership(
     userId: string,
     folderId: string | null
