@@ -41,6 +41,8 @@ interface MovieSearchViewProps {
   initialFolderId: string | null;
   remainingQuotaBytes: number;
   onStartImport: (params: { url: string; folderId: string | null; fileName?: string }) => Promise<void>;
+  embedded?: boolean;
+  onImportComplete?: () => void;
 }
 
 function isPermissiveLicense(value: string): boolean {
@@ -85,6 +87,8 @@ export function MovieSearchView({
   initialFolderId,
   remainingQuotaBytes,
   onStartImport,
+  embedded = false,
+  onImportComplete,
 }: MovieSearchViewProps) {
   const [sourceUrl, setSourceUrl] = useState(() => {
     try { return window.localStorage.getItem('kadam_movie_source_url_v1') || 'https://archive.org'; }
@@ -182,6 +186,7 @@ export function MovieSearchView({
         fileName: `${movie.title} ${variant.quality}.${variant.format.toLowerCase()}`,
       });
       setNotice(`${movie.title} import queue मध्ये जोडला आहे.`);
+      onImportComplete?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Import सुरू करता आला नाही.');
     } finally {
@@ -190,8 +195,8 @@ export function MovieSearchView({
   };
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto bg-[#161616] px-4 py-5 md:px-6 md:py-6">
-      <div className="mx-auto w-full max-w-[1180px] space-y-5">
+    <div className={embedded ? "w-full min-h-0 bg-[#1D1D1D]" : "flex-1 min-h-0 overflow-y-auto bg-[#161616] px-4 py-5 md:px-6 md:py-6"}>
+      <div className={embedded ? "w-full space-y-4" : "mx-auto w-full max-w-[1180px] space-y-5"}>
         <div className="flex items-center gap-3">
           <div className="h-10 w-10 rounded-[8px] bg-[#282828] border border-[#363636] flex items-center justify-center text-white">
             <Film size={20} />
