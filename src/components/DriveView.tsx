@@ -119,7 +119,6 @@ interface DriveViewProps {
   onUploadFiles: (files: File[]) => void;
   onDropFiles?: (files: File[], targetFolderId: string | null) => void;
   onOpenNewFolder: () => void;
-  onOpenRemoteImport?: () => void;
   onToggleFolderFavorite: (folder: CloudFolder) => void;
   onToggleFileFavorite: (file: CloudFile) => void;
   onRenameFolder: (folder: CloudFolder) => void;
@@ -331,7 +330,6 @@ export function DriveView({
   onUploadFiles,
   onDropFiles,
   onOpenNewFolder,
-  onOpenRemoteImport,
   onToggleFolderFavorite,
   onToggleFileFavorite,
   onRenameFolder,
