@@ -751,7 +751,7 @@ export class RemoteImportWorker {
     }
   }
 
-  /** Resolves only video URLs explicitly exposed in public HTML; no script execution or access-control bypass. */
+  /** Resolves video URLs explicitly exposed in public HTML; no script execution or access-control bypass. */
   async resolvePublicVideoPage(rawUrl: unknown): Promise<
     | { ok: true; data: Array<RemoteImportInspectResult> }
     | { ok: false; status: number; error: string }
@@ -764,13 +764,16 @@ export class RemoteImportWorker {
     let opened: OpenedRemoteStream | null = null;
     try {
       opened = await openSafeRemoteRequest({
-        rawUrl: syntax.normalizedUrl, method: 'GET',
+        rawUrl: syntax.normalizedUrl,
+        method: 'GET',
         extraHeaders: { Accept: 'text/html,application/xhtml+xml;q=0.9' },
-        connectTimeoutMs: this.connectTimeoutMs, readTimeoutMs: Math.min(this.readTimeoutMs, 12_000),
-        allowHttp: this.allowHttpForTesting, lookupFn: this.hostLookupFn,
+        connectTimeoutMs: this.connectTimeoutMs,
+        readTimeoutMs: Math.min(this.readTimeoutMs, 12_000),
+        allowHttp: this.allowHttpForTesting,
+        lookupFn: this.hostLookupFn,
       });
       if (opened.statusCode < 200 || opened.statusCode >= 300) {
-        return { ok: false, status: 400, error: `Website returned HTTP ${opened.statusCode}.` };
+        return { ok: false, status: 400, error: 'Website returned HTTP ' + opened.statusCode + '.' };
       }
       const contentType = normalizeMimeType(headerToString(opened.headers['content-type']));
       if (!contentType.startsWith('text/html') && !contentType.startsWith('application/xhtml')) {
@@ -803,7 +806,38 @@ export class RemoteImportWorker {
         } catch { /* malformed metadata is ignored */ }
       };
       const readAttr = (tag: string, name: string) => {
-        const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\  private async verifyFolderOwnership(');
+        const match = new RegExp('(?:^|\\s)' + name + '\\s*=\\s*(?:"([^"]*)"|\\'([^\\']*)\\'|([^\\s>]+))', 'i').exec(tag);
+        return match?.[1] || match?.[2] || match?.[3] || '';
+      };
+      for (const match of html.matchAll(/<(?:video|source)\b[^>]*>/gi)) addCandidate(readAttr(match[0], 'src'));
+      for (const match of html.matchAll(/<meta\b[^>]*>/gi)) {
+        const tag = match[0];
+        const key = (readAttr(tag, 'property') || readAttr(tag, 'name')).toLowerCase();
+        if (['og:video', 'og:video:url', 'og:video:secure_url', 'twitter:player:stream'].includes(key)) {
+          addCandidate(readAttr(tag, 'content'));
+        }
+      }
+      for (const match of html.matchAll(/"contentUrl"\s*:\s*"([^"]+)"/gi)) addCandidate(match[1]);
+      const checked: RemoteImportInspectResult[] = [];
+      for (const candidate of [...candidates].slice(0, 8)) {
+        const result = await this.inspectUrl(candidate);
+        if (result.ok && result.data.mimeType.startsWith('video/')) checked.push(result.data);
+      }
+      if (!checked.length) {
+        return { ok: false, status: 404, error: 'No directly downloadable public video was exposed by this page. Login-only, DRM-protected, and script-hidden streams are not supported.' };
+      }
+      return { ok: true, data: checked };
+    } catch (err) {
+      return { ok: false, status: 400, error: err instanceof Error ? err.message : 'Unable to inspect public webpage.' };
+    } finally {
+      if (opened) {
+        opened.response.resume();
+        opened.request.destroy();
+      }
+    }
+  }
+
+  private async verifyFolderOwnership(');
         const match = new RegExp('(?:^|\\s)' + escaped + '\\s*=\\s*(?:"([^"]*)"|\\'([^\\']*)\\'|([^\\s>]+))', 'i').exec(tag);
         return match?.[1] || match?.[2] || match?.[3] || '';
       };
