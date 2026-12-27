@@ -1764,6 +1764,7 @@ export default function App() {
           return created;
         }}
         onInspectUrl={handleInspectRemoteUrl}
+        onResolvePage={handleResolveRemotePage}
         onStartImport={handleStartRemoteImport}
       />
 
