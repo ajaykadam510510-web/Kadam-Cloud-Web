@@ -291,8 +291,6 @@ export function RemoteImportModal({
 
           {/* Body */}
           <div className="p-5 space-y-4 overflow-y-auto">
-            {
-              <>
             {/* Download URL Input */}
             <div className="space-y-1.5">
               <label
@@ -467,7 +465,6 @@ export function RemoteImportModal({
                 {formatBytes(storageLimitBytes)}
               </p>
             </div>
-              </>
           </div>
 
           {/* Footer */}
