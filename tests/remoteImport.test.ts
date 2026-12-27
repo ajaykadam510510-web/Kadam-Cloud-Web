@@ -390,6 +390,46 @@ async function waitForJobStatus(
   );
 }
 
+test('RemoteImportWorker resolves only public video URLs exposed in HTML metadata and source tags', async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kadam-ri-page-'));
+  const { client } = createMockSupabase();
+  const worker = new RemoteImportWorker({
+    supabaseAdmin: client,
+    supabaseUrl: SUPABASE_TEST_ORIGIN,
+    serviceRoleKey: 'test-service-role',
+    storageBucket: 'kadam-cloud-files',
+    tempDir,
+    hostLookupFn: async () => [{ address: PUBLIC_IP, family: 4 }],
+  });
+  try {
+    await withMockNetwork((url, method) => {
+      if (url.endsWith('/watch')) {
+        return {
+          statusCode: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8', 'content-length': '180' },
+          body: Buffer.from('<html><video><source src="/media/sample.mp4" type="video/mp4"></video><meta property="og:video" content="https://cdn.example.com/media/second.mp4"></html>'),
+        };
+      }
+      if (url.endsWith('.mp4')) {
+        return { statusCode: 200, headers: { 'content-type': 'video/mp4', 'content-length': '4096' } };
+      }
+      return { statusCode: 404, headers: {} };
+    }, async ({ requests }) => {
+      const result = await worker.resolvePublicVideoPage('https://site.example.com/watch');
+      assert.equal(result.ok, true);
+      if (result.ok) {
+        assert.equal(result.data.length, 2);
+        assert.ok(result.data.every((item) => item.mimeType === 'video/mp4'));
+        assert.ok(result.data.some((item) => item.finalUrl === 'https://site.example.com/media/sample.mp4'));
+        assert.ok(result.data.some((item) => item.finalUrl === 'https://cdn.example.com/media/second.mp4'));
+      }
+      assert.ok(requests.some((request) => request.url.endsWith('/watch') && request.method === 'GET'));
+    });
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
 test('validateRemoteUrlSyntax enforces HTTPS, blocks localhost/private/metadata/credentials/ports', () => {
   assert.equal(validateRemoteUrlSyntax('https://cdn.example.com/videos/demo.mp4').ok, true);
 

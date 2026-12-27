@@ -501,6 +501,17 @@ export default function App() {
     [remoteImportRequest]
   );
 
+  const handleResolveRemotePage = useCallback(
+    async (url: string): Promise<RemoteImportInspectData[]> => {
+      const data = await remoteImportRequest<{ candidates: RemoteImportInspectData[] }>('/api/remote-import/resolve-page', {
+        method: 'POST',
+        body: JSON.stringify({ url }),
+      });
+      return data.candidates || [];
+    },
+    [remoteImportRequest]
+  );
+
   const handleStartRemoteImport = useCallback(
     async (params: { url: string; folderId: string | null; fileName?: string }) => {
       const data = await remoteImportRequest<{ job: RemoteImportJob }>('/api/remote-import/jobs', {
@@ -1753,6 +1764,7 @@ export default function App() {
           return created;
         }}
         onInspectUrl={handleInspectRemoteUrl}
+        onResolvePage={handleResolveRemotePage}
         onStartImport={handleStartRemoteImport}
       />
 

@@ -27,6 +27,7 @@ interface RemoteImportModalProps {
   onClose: () => void;
   onCreateFolder: (name: string, parentId: string | null) => Promise<CloudFolder | void>;
   onInspectUrl: (url: string) => Promise<RemoteImportInspectData>;
+  onResolvePage: (url: string) => Promise<RemoteImportInspectData[]>;
   onStartImport: (params: {
     url: string;
     folderId: string | null;
@@ -75,6 +76,7 @@ export function RemoteImportModal({
   onClose,
   onCreateFolder,
   onInspectUrl,
+  onResolvePage,
   onStartImport,
 }: RemoteImportModalProps) {
   const [url, setUrl] = useState('');
@@ -84,6 +86,8 @@ export function RemoteImportModal({
 
   const [inspecting, setInspecting] = useState(false);
   const [inspectResult, setInspectResult] = useState<RemoteImportInspectData | null>(null);
+  const [pageCandidates, setPageCandidates] = useState<RemoteImportInspectData[]>([]);
+  const [selectedCandidate, setSelectedCandidate] = useState(0);
   const [fileNameDraft, setFileNameDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [pasteFeedback, setPasteFeedback] = useState<string | null>(null);
@@ -101,6 +105,8 @@ export function RemoteImportModal({
       setFolderPickerOpen(false);
       setInspecting(false);
       setInspectResult(null);
+      setPageCandidates([]);
+      setSelectedCandidate(0);
       setFileNameDraft('');
       setError(null);
       setPasteFeedback(null);
@@ -154,7 +160,7 @@ export function RemoteImportModal({
   const runInspect = async (targetUrl: string) => {
     const trimmed = targetUrl.trim();
     if (!trimmed) {
-      setError('Please enter a download URL.');
+      setError('Please enter a website or direct video URL.');
       return;
     }
     const localErr = validateClientUrlSyntax(trimmed);
@@ -166,13 +172,24 @@ export function RemoteImportModal({
 
     setInspecting(true);
     setError(null);
+    setPageCandidates([]);
+    setSelectedCandidate(0);
     try {
-      const data = await onInspectUrl(trimmed);
-      setInspectResult(data);
-      setFileNameDraft(data.fileName);
+      try {
+        const data = await onInspectUrl(trimmed);
+        setInspectResult(data);
+        setFileNameDraft(data.fileName);
+      } catch (directError) {
+        const candidates = await onResolvePage(trimmed);
+        if (!candidates.length) throw directError;
+        setPageCandidates(candidates);
+        setInspectResult(candidates[0]);
+        setFileNameDraft(candidates[0].fileName);
+      }
       lastInspectedRef.current = trimmed;
     } catch (err) {
       setInspectResult(null);
+      setPageCandidates([]);
       setError(err instanceof Error ? err.message : 'Unable to inspect download URL.');
     } finally {
       setInspecting(false);
@@ -223,7 +240,7 @@ export function RemoteImportModal({
     setError(null);
     try {
       await onStartImport({
-        url: trimmed,
+        url: inspectResult?.finalUrl || trimmed,
         folderId: selectedFolderId,
         fileName: fileNameDraft.trim() || undefined,
       });
@@ -297,7 +314,7 @@ export function RemoteImportModal({
                 htmlFor="remote-import-url-input"
                 className="block text-[12.5px] font-medium text-[#D4D4D4]"
               >
-                Direct Download URL (HTTPS)
+                Website or Direct Video URL (HTTPS)
               </label>
               <div className="flex items-center gap-2">
                 <div className="relative flex-1 min-w-0">
@@ -316,6 +333,8 @@ export function RemoteImportModal({
                       setError(null);
                       if (next.trim() !== lastInspectedRef.current) {
                         setInspectResult(null);
+                        setPageCandidates([]);
+                        setSelectedCandidate(0);
                       }
                     }}
                     onKeyDown={(e) => {
@@ -324,7 +343,7 @@ export function RemoteImportModal({
                         void runInspect(url);
                       }
                     }}
-                    placeholder="https://example.com/path/to/file.mp4"
+                    placeholder="https://example.com/video-page or direct-video.mp4"
                     autoComplete="off"
                     spellCheck={false}
                     className="w-full h-[40px] pl-9 pr-3 rounded-[6px] bg-[#141414] border border-[#383838] focus:border-white text-[13px] text-white placeholder-[#737373] outline-none transition-colors"
@@ -344,7 +363,7 @@ export function RemoteImportModal({
               <div className="flex items-center justify-between gap-2 pt-0.5">
                 <span className="text-[11.5px] text-[#8E8E8E] inline-flex items-center gap-1">
                   <ShieldCheck size={12} className="shrink-0" />
-                  <span>Direct lawful file links only · Private storage transfer</span>
+                  <span>Publicly exposed media links · Secure private-cloud transfer</span>
                 </span>
                 <button
                   type="button"
@@ -373,13 +392,27 @@ export function RemoteImportModal({
               </div>
             )}
 
+            {pageCandidates.length > 0 && (
+              <div className="rounded-[6px] bg-[#161616] border border-[#2F2F2F] p-3 space-y-2">
+                <label htmlFor="remote-page-video-choice" className="block text-[12px] font-medium text-[#D4D4D4]">Available video formats / qualities</label>
+                <select id="remote-page-video-choice" value={selectedCandidate} onChange={(event) => {
+                  const index = Number(event.target.value);
+                  setSelectedCandidate(index);
+                  setInspectResult(pageCandidates[index] || null);
+                  setFileNameDraft(pageCandidates[index]?.fileName || '');
+                }} className="h-9 w-full rounded-[5px] border border-[#383838] bg-[#141414] px-2 text-[12px] text-white">
+                  {pageCandidates.map((candidate, index) => <option key={candidate.finalUrl} value={index}>{candidate.fileName} · {candidate.mimeType} · {candidate.sizeBytes === null ? 'Size unknown' : formatBytes(candidate.sizeBytes)}</option>)}
+                </select>
+              </div>
+            )}
+
             {/* File Preview Card */}
             {inspectResult && (
               <div className="rounded-[6px] bg-[#161616] border border-[#2F2F2F] p-3.5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[12px] font-semibold text-[#22C55E] inline-flex items-center gap-1.5">
                     <CheckCircle2 size={14} />
-                    <span>Direct file verified</span>
+                    <span>{pageCandidates.length ? 'Public video source verified' : 'Direct file verified'}</span>
                   </span>
                   <span className="text-[11px] text-[#A3A3A3] tabular-nums">
                     {inspectResult.sizeBytes !== null
